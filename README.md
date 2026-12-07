@@ -36,7 +36,8 @@ The extension sensor currently provides:
 - Amazon product-page extraction with exchange-price protection and payload validation;
 - client-side 64-bit dHash generation for loaded product images;
 - cached selector configuration through WXT storage;
-- up to 42 Amazon search-card snapshots sent to the background batch queue.
+- idle-time Amazon.in search and PDP-carousel harvesting with inline verdict badges;
+- batches of up to 60 card items sent to `POST /api/v1/ingest/batch`, which returns ingestion counts and compact verdicts.
 
 The backend ingestion API and web hub live in `apps/web/`, while the browser
 sensor remains isolated in `apps/extension/`.

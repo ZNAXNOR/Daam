@@ -1,8 +1,9 @@
-import type { ProductPayload } from "@daam/contracts";
+import type { ProductIngestItem, StorePlatform } from "@daam/contracts";
 
-export interface HarvestProductsMessage {
-	type: "DAAM_HARVEST_PRODUCTS";
-	payloads: ProductPayload[];
+export interface BatchIngestMessage {
+	type: "INGEST_BATCH";
+	platform: StorePlatform;
+	items: ProductIngestItem[];
 }
 
-export type DaamRuntimeMessage = HarvestProductsMessage;
+export type DaamRuntimeMessage = BatchIngestMessage;

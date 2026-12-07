@@ -78,6 +78,28 @@ function parsePrice(value: string | null): number | null {
 	return parsed !== null && parsed > 0 ? Math.round(parsed) : null;
 }
 
+function readPrice(selectorList: string[] | undefined): number | null {
+	if (!selectorList) {
+		return null;
+	}
+	for (const selector of selectorList) {
+		try {
+			const element = document.querySelector(selector);
+			const value =
+				element instanceof HTMLInputElement
+					? element.value.trim()
+					: (element?.textContent?.trim() ?? "");
+			const price = parsePrice(value);
+			if (price !== null) {
+				return price;
+			}
+		} catch {
+			continue;
+		}
+	}
+	return null;
+}
+
 function readElement(selectorList: string[] | undefined): Element | null {
 	if (!selectorList) {
 		return null;
@@ -199,6 +221,10 @@ export async function inspectAmazonPage(
 	const productId =
 		readFirstValue(amazonSelectors.asin) ??
 		location.pathname.match(/\/dp\/([A-Z0-9]{10})(?:\/|$)/i)?.[1] ??
+		location.pathname.match(/\/gp\/product\/([A-Z0-9]{10})(?:\/|$)/i)?.[1] ??
+		(location.pathname.startsWith("/l/")
+			? readFirstValue(["input#ASIN", "[data-asin]"])
+			: null) ??
 		null;
 	const availability = readFirstValue(amazonSelectors.availability);
 	if (availability && /currently unavailable|out of stock|unavailable/i.test(availability)) {
@@ -218,9 +244,8 @@ export async function inspectAmazonPage(
 		};
 	}
 
-	const dealPrice = parsePrice(
-		readFirstValue(amazonSelectors.buyBoxPrice) ?? readFirstValue(amazonSelectors.dealPrice),
-	);
+	const dealPrice =
+		readPrice(amazonSelectors.buyBoxPrice) ?? readPrice(amazonSelectors.dealPrice);
 
 	if (dealPrice === null) {
 		return {
@@ -231,8 +256,12 @@ export async function inspectAmazonPage(
 		};
 	}
 
-	const inStock =
-		!availability || !/currently unavailable|out of stock|unavailable/i.test(availability);
+	const availabilityElement = readElement(amazonSelectors.availability);
+	const inStock = availability
+		? !/currently unavailable|out of stock|unavailable/i.test(availability)
+		: availabilityElement
+			? Boolean(document.querySelector("#add-to-cart-button, #buy-now-button"))
+			: true;
 	const sellerContext = readFirstValue(amazonSelectors.sellerContext);
 	const fulfillmentText = readFirstValue(amazonSelectors.fulfillment) ?? sellerContext;
 	const sellerType =

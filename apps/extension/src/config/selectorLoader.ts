@@ -14,6 +14,25 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
 
+function matchesSelectorShape(template: unknown, candidate: unknown): boolean {
+	if (Array.isArray(template)) {
+		return (
+			Array.isArray(candidate) &&
+			candidate.every((selector) => typeof selector === "string")
+		);
+	}
+	if (typeof template === "string") {
+		return typeof candidate === "string";
+	}
+	if (!isRecord(template) || !isRecord(candidate)) {
+		return false;
+	}
+
+	return Object.entries(template).every(([key, value]) =>
+		matchesSelectorShape(value, candidate[key]),
+	);
+}
+
 function isSelectorGroups(value: unknown): value is SelectorGroups {
 	if (!isRecord(value)) {
 		return false;
@@ -21,14 +40,7 @@ function isSelectorGroups(value: unknown): value is SelectorGroups {
 
 	return Object.entries(bundledSelectors).every(([platform, localGroup]) => {
 		const remoteGroup = value[platform];
-		return (
-			isRecord(remoteGroup) &&
-			Object.keys(localGroup).every(
-				(key) =>
-					Array.isArray(remoteGroup[key]) &&
-					remoteGroup[key].every((selector) => typeof selector === "string"),
-			)
-		);
+		return matchesSelectorShape(localGroup, remoteGroup);
 	});
 }
 

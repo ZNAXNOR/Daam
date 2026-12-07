@@ -1,5 +1,6 @@
 import {
 	boolean,
+	index,
 	integer,
 	pgEnum,
 	pgTable,
@@ -41,45 +42,74 @@ export const products = pgTable(
 	(table) => [uniqueIndex("products_platform_product_idx").on(table.platformId, table.productId)],
 );
 
-export const priceHistory = pgTable("price_history", {
-	id: integer().primaryKey().generatedAlwaysAsIdentity(),
-	productId: integer("product_id")
-		.notNull()
-		.references(() => products.id, {
-			onDelete: "restrict",
-			onUpdate: "cascade",
+export const priceHistory = pgTable(
+	"price_history",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		productId: integer("product_id")
+			.notNull()
+			.references(() => products.id, {
+				onDelete: "restrict",
+				onUpdate: "cascade",
+			}),
+		sellerId: integer("seller_id")
+			.notNull()
+			.references(() => sellers.id, {
+				onDelete: "restrict",
+				onUpdate: "cascade",
+			}),
+		dealPrice: integer("deal_price").notNull(),
+		mrp: integer(),
+		inStock: boolean("in_stock").notNull().default(true),
+		sellerType: sellerTypeEnum("seller_type").notNull().default("unknown"),
+		buyBoxPrice: integer("buy_box_price"),
+		listPrice: integer("list_price"),
+		couponDiscount: integer("coupon_discount"),
+		shippingCost: integer("shipping_cost"),
+		isLightningDeal: boolean("is_lightning_deal"),
+		sellerName: text("seller_name"),
+		fulfillmentType: text("fulfillment_type", {
+			enum: ["amazon", "fba", "fbm", "unknown"],
 		}),
-	sellerId: integer("seller_id")
-		.notNull()
-		.references(() => sellers.id, {
-			onDelete: "restrict",
-			onUpdate: "cascade",
-		}),
-	dealPrice: integer("deal_price").notNull(),
-	mrp: integer(),
-	inStock: boolean("in_stock").notNull().default(true),
-	sellerType: sellerTypeEnum("seller_type").notNull().default("unknown"),
-	buyBoxPrice: integer("buy_box_price"),
-	listPrice: integer("list_price"),
-	couponDiscount: integer("coupon_discount"),
-	shippingCost: integer("shipping_cost"),
-	isLightningDeal: boolean("is_lightning_deal"),
-	sellerName: text("seller_name"),
-	fulfillmentType: text("fulfillment_type", {
-		enum: ["amazon", "fba", "fbm", "unknown"],
-	}),
-	newOfferCount: integer("new_offer_count"),
-	lowestNewPrice: integer("lowest_new_price"),
-	salesRank: integer("sales_rank"),
-	rating: real(),
-	reviewCount: integer("review_count"),
-	recordedAt: timestamp("recorded_at", {
-		withTimezone: true,
-		mode: "date",
-	})
-		.notNull()
-		.defaultNow(),
-});
+		newOfferCount: integer("new_offer_count"),
+		lowestNewPrice: integer("lowest_new_price"),
+		salesRank: integer("sales_rank"),
+		rating: real(),
+		reviewCount: integer("review_count"),
+		recordedAt: timestamp("recorded_at", {
+			withTimezone: true,
+			mode: "date",
+		})
+			.notNull()
+			.defaultNow(),
+	},
+	(table) => [
+		index("price_history_product_recorded_at_idx").on(
+			table.productId,
+			table.recordedAt.desc(),
+		),
+	],
+);
+
+export const reportedIssues = pgTable(
+	"reported_issues",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		fingerprint: text().notNull(),
+		platform: text().notNull(),
+		asin: text(),
+		issueNumber: integer("issue_number").notNull(),
+		issueUrl: text("issue_url").notNull(),
+		hitCount: integer("hit_count").notNull().default(1),
+		createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+			.notNull()
+			.defaultNow(),
+		updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+			.notNull()
+			.defaultNow(),
+	},
+	(table) => [uniqueIndex("reported_issues_fingerprint_idx").on(table.fingerprint)],
+);
 
 export type Platform = typeof platforms.$inferSelect;
 export type NewPlatform = typeof platforms.$inferInsert;
@@ -89,3 +119,5 @@ export type Product = typeof products.$inferSelect;
 export type NewProduct = typeof products.$inferInsert;
 export type PriceHistory = typeof priceHistory.$inferSelect;
 export type NewPriceHistory = typeof priceHistory.$inferInsert;
+export type ReportedIssue = typeof reportedIssues.$inferSelect;
+export type NewReportedIssue = typeof reportedIssues.$inferInsert;

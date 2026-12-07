@@ -17,7 +17,8 @@
     "@daam/contracts": "workspace:*",
     "@floating-ui/dom": "^1.8.0",
     "@material/web": "^2.5.0",
-    "lucide": "^1.66.0"
+    "lucide": "^1.66.0",
+    "vanjs-core": "^1.6.2"
   },
   "devDependencies": {
     "@tailwindcss/vite": "^4.3.3",

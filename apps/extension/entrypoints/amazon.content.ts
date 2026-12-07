@@ -1,7 +1,12 @@
 import type { ProductIntelligenceResponse, ProductPayload } from "@daam/contracts";
 import { isProductIntelligenceResponse } from "@daam/contracts";
+import bundledExclusions from "../src/config/exclusions.json";
+import { isExcludedUrl, loadExclusions } from "../src/config/exclusionLoader";
 import { loadSelectors } from "../src/config/selectorLoader";
+import bundledSelectors from "../src/config/selectors.json";
 import { inspectAmazonPage } from "../src/extractors/amazon";
+import { BatchHarvester } from "../src/harvesting/batchHarvester";
+import type { PageDiagnostic } from "../src/diagnostics";
 import { Chip, type ChipContext, type ChipState } from "../src/ui/components/Chip";
 import { logger } from "../src/logger";
 import { watchForChanges } from "../src/utils/observer";
@@ -13,8 +18,65 @@ const FALLBACK_ANCHORS = ["#corePrice_feature_div", "#apex_desktop", "#title"];
 const ANCHOR_TIMEOUT_MS = 4_000;
 
 export default defineContentScript({
-	matches: ["*://*.amazon.in/dp/*", "*://*.amazon.in/*/dp/*"],
+	matches: [
+		"*://*.amazon.in/dp/*",
+		"*://*.amazon.in/*/dp/*",
+		"*://*.amazon.in/gp/product/*",
+		"*://*.amazon.in/l/*",
+		"*://www.amazon.in/dp/*",
+		"*://www.amazon.in/*/dp/*",
+		"*://www.amazon.in/gp/product/*",
+		"*://www.amazon.in/l/*",
+		"*://www.amazon.in/s*",
+	],
 	async main() {
+		const searchPage = isAmazonSearchPage(location.href);
+		if (searchPage) {
+			const harvester = new BatchHarvester({
+				pageType: "search",
+				searchSelectors: bundledSelectors.amazon_in.search,
+			});
+			harvester.start();
+			const diagnostic: PageDiagnostic = {
+				state: "search",
+				url: location.href,
+				hostname: location.hostname,
+				platform: "amazon_in",
+				domHints: ["URL /s"],
+			};
+			browser.runtime.onMessage.addListener((message: unknown) => {
+				if (!isRecord(message) || typeof message.type !== "string") {
+					return;
+				}
+				if (message.type === "READ_PAGE_DIAGNOSTIC") {
+					return diagnostic;
+				}
+				if (message.type === "RUN_MANUAL_FETCH") {
+					harvester.rescanSearch();
+					return diagnostic;
+				}
+			});
+			return;
+		}
+		if (isExcludedUrl(location.href, bundledExclusions)) {
+			return;
+		}
+		const exclusions = await loadExclusions();
+		if (isExcludedUrl(location.href, exclusions)) {
+			return;
+		}
+
+		const initialMainProductId =
+			location.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1] ??
+			document.querySelector<HTMLInputElement>("input#ASIN, input[name='ASIN']")?.value ??
+			null;
+		const carouselHarvester = new BatchHarvester({
+			pageType: "pdp",
+			carouselSelectors: bundledSelectors.amazon_in.carousel,
+			mainProductId: initialMainProductId,
+		});
+		carouselHarvester.start();
+
 		let chip: Chip | null = null;
 		let chipHost: HTMLElement | null = null;
 		let retryCurrent = () => undefined;
@@ -22,6 +84,7 @@ export default defineContentScript({
 		let activeRequestId: string | null = null;
 		let lastFingerprint: string | null = null;
 		let selectors: Awaited<ReturnType<typeof loadSelectors>>["amazon_in"] | null = null;
+		const selectorsPromise = loadSelectors();
 		let mountFailureLogged = false;
 
 		const makeContext = (
@@ -48,6 +111,56 @@ export default defineContentScript({
 				errorCode,
 				reason,
 			});
+		};
+
+		const classifyPage = async (): Promise<PageDiagnostic> => {
+			if (isExcludedUrl(location.href, exclusions)) {
+				return {
+					state: "excluded",
+					url: location.href,
+					hostname: location.hostname,
+					domHints: [],
+				};
+			}
+			selectors ??= (await selectorsPromise).amazon_in;
+			const inspection = await inspectAmazonPage(selectors);
+			if (inspection.status === "ready") {
+				return {
+					state: "product_ok",
+					url: location.href,
+					hostname: location.hostname,
+					platform: "amazon_in",
+					asin: inspection.payload.productId,
+					domHints: ["price extracted"],
+				};
+			}
+
+			const domHints = [
+				"#dp-container",
+				"input#ASIN",
+				"URL /dp/",
+				"URL /gp/product/",
+			].filter((hint) => {
+				switch (hint) {
+					case "#dp-container":
+					case "input#ASIN":
+						return Boolean(document.querySelector(hint));
+					case "URL /dp/":
+						return /\/dp(?:\/|$)/i.test(location.pathname);
+					default:
+						return /\/gp\/product(?:\/|$)/i.test(location.pathname);
+				}
+			});
+			const productSignal = domHints.length > 0;
+			return {
+				state: productSignal ? "product_failed" : "unsure",
+				url: location.href,
+				hostname: location.hostname,
+				platform: "amazon_in",
+				...(inspection.productId ? { asin: inspection.productId } : {}),
+				failureReason: inspection.reason,
+				domHints,
+			};
 		};
 
 		const findAnchor = (): Element | null => {
@@ -91,33 +204,6 @@ export default defineContentScript({
 				observer.observe(root, { childList: true, subtree: true });
 			});
 
-		const anchor = await waitForAnchor();
-		if (!anchor) {
-			logger.chipMountFailed();
-			mountFailureLogged = true;
-			return;
-		}
-
-		let host = document.getElementById(CHIP_HOST_ID);
-		if (!host) {
-			host = document.createElement("div");
-			host.id = CHIP_HOST_ID;
-			host.dataset.daamUi = "true";
-			host.style.cssText = "display:block;width:fit-content;margin:6px 0;";
-			if (anchor.parentElement) {
-				anchor.parentElement.insertBefore(host, anchor);
-			} else {
-				anchor.append(host);
-			}
-		}
-		host.dataset.daamUi = "true";
-		host.style.display = "block";
-		chipHost = host;
-		const shadowRoot = host.shadowRoot ?? host.attachShadow({ mode: "open" });
-		chip = new Chip(shadowRoot, { status: "loading", context: makeContext(null) }, () =>
-			retryCurrent(),
-		);
-
 		const cancelPreviousRequest = (requestId: string | null) => {
 			if (requestId) {
 				void browser.runtime
@@ -130,10 +216,11 @@ export default defineContentScript({
 		};
 
 		const runExtraction = async (force = false): Promise<void> => {
-			if (!selectors) {
-				return;
-			}
+			selectors ??= (await selectorsPromise).amazon_in;
 			const inspection = await inspectAmazonPage(selectors);
+			if (inspection.status === "ready") {
+				carouselHarvester.seedMainProductId(inspection.payload.productId);
+			}
 			const fingerprint =
 				inspection.status === "ready"
 					? `${inspection.payload.productId}:${inspection.payload.sellerId}:${inspection.payload.dealPrice}:${inspection.payload.inStock}`
@@ -172,7 +259,7 @@ export default defineContentScript({
 			const payload: ProductPayload = inspection.payload;
 			try {
 				const ingestion: unknown = await browser.runtime.sendMessage({
-					type: "DAAM_PRODUCT_EXTRACTED",
+					type: "INGEST",
 					payload,
 				});
 				if (activeRequestId !== requestId) {
@@ -250,13 +337,48 @@ export default defineContentScript({
 			void runExtraction(true);
 		};
 
-		try {
-			selectors = (await loadSelectors()).amazon_in;
-		} catch {
-			selectors = null;
-			setError(null, "SELECTORS_UNAVAILABLE", "Amazon selectors could not be loaded.");
+		browser.runtime.onMessage.addListener((message: unknown) => {
+			if (!isRecord(message) || typeof message.type !== "string") {
+				return;
+			}
+			if (message.type === "READ_PAGE_DIAGNOSTIC") {
+				return classifyPage();
+			}
+			if (message.type === "RUN_MANUAL_FETCH") {
+				return (async () => {
+					await runExtraction(true);
+					return classifyPage();
+				})();
+			}
+		});
+
+		selectors = (await selectorsPromise).amazon_in;
+		const anchor = await waitForAnchor();
+		if (!anchor) {
+			logger.chipMountFailed();
+			mountFailureLogged = true;
 			return;
 		}
+
+		let host = document.getElementById(CHIP_HOST_ID);
+		if (!host) {
+			host = document.createElement("div");
+			host.id = CHIP_HOST_ID;
+			host.dataset.daamUi = "true";
+			host.style.cssText = "display:block;width:fit-content;margin:6px 0;";
+			if (anchor.parentElement) {
+				anchor.parentElement.insertBefore(host, anchor);
+			} else {
+				anchor.append(host);
+			}
+		}
+		host.dataset.daamUi = "true";
+		host.style.display = "block";
+		chipHost = host;
+		const shadowRoot = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+		chip = new Chip(shadowRoot, { status: "loading", context: makeContext(null) }, () =>
+			retryCurrent(),
+		);
 
 		void runExtraction(true);
 		watchForChanges(() => {
@@ -288,4 +410,13 @@ export default defineContentScript({
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
+}
+
+function isAmazonSearchPage(url: string): boolean {
+	try {
+		const parsed = new URL(url);
+		return parsed.hostname === "www.amazon.in" && /^\/s(?:\/|$)/i.test(parsed.pathname);
+	} catch {
+		return false;
+	}
 }

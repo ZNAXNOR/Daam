@@ -22,6 +22,20 @@
       "when": 1795668991252,
       "tag": "0002_flippant_silk_fever",
       "breakpoints": true
+    },
+    {
+      "idx": 3,
+      "version": "7",
+      "when": 1795764900261,
+      "tag": "0003_chunky_northstar",
+      "breakpoints": true
+    },
+    {
+      "idx": 4,
+      "version": "7",
+      "when": 1796653242214,
+      "tag": "0004_lowly_nocturne",
+      "breakpoints": true
     }
   ]
 }

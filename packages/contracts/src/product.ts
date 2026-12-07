@@ -1,3 +1,5 @@
+import { z } from "zod";
+
 export type StorePlatform =
 	| "amazon_in"
 	| "amazon_com"
@@ -65,6 +67,7 @@ export type ProductVerdictCode =
 	| "fair_price"
 	| "inflated";
 
+export type VerdictCode = ProductVerdictCode;
 export type ProductVerdictTone = "neutral" | "positive" | "warning" | "negative";
 
 export interface ProductVerdict {
@@ -114,7 +117,7 @@ export interface ProductValidationResult {
 const IMAGE_HASH_PATTERN = /^[0-9a-f]{16}$/i;
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;
 
-const VERDICT_CODES: ProductVerdictCode[] = [
+const VERDICT_CODES = [
 	"tracking_started",
 	"lowest_seen",
 	"highest_seen",
@@ -122,8 +125,53 @@ const VERDICT_CODES: ProductVerdictCode[] = [
 	"true_deal",
 	"fair_price",
 	"inflated",
-];
-const VERDICT_TONES: ProductVerdictTone[] = ["neutral", "positive", "warning", "negative"];
+] as const satisfies readonly ProductVerdictCode[];
+const VERDICT_TONES = [
+	"neutral",
+	"positive",
+	"warning",
+	"negative",
+] as const satisfies readonly ProductVerdictTone[];
+
+export const ProductIngestItemSchema = z.object({
+	productId: z.string().trim().min(1).max(128),
+	title: z.string().trim().min(1).max(2_000),
+	dealPrice: z.number().finite().nullable().optional(),
+	mrp: z.number().finite().nullable().optional(),
+	imageUrl: z.string().url().nullable().optional(),
+	sellerName: z.string().max(500).nullable().optional(),
+	currency: z.string().regex(CURRENCY_PATTERN),
+	inStock: z.boolean(),
+	timestamp: z.number().finite().positive(),
+	source: z.enum(["pdp", "search", "carousel"]).default("pdp"),
+	isSponsored: z.boolean().optional(),
+});
+
+export type ProductIngestItem = z.input<typeof ProductIngestItemSchema>;
+
+export const BatchIngestRequestSchema = z.object({
+	platform: z.string().trim().min(1).max(64),
+	items: z.array(ProductIngestItemSchema).max(60),
+});
+
+export type BatchIngestRequest = z.input<typeof BatchIngestRequestSchema>;
+
+export const MiniVerdictSchema = z.object({
+	code: z.enum(VERDICT_CODES),
+	tone: z.enum(VERDICT_TONES),
+	label: z.string(),
+	medianPrice: z.number().finite().positive().nullable().optional(),
+});
+
+export type MiniVerdict = z.infer<typeof MiniVerdictSchema>;
+
+export const BatchIngestResponseSchema = z.object({
+	ingestedCount: z.number().int().nonnegative(),
+	skippedCount: z.number().int().nonnegative(),
+	verdicts: z.record(z.string(), MiniVerdictSchema),
+});
+
+export type BatchIngestResponse = z.infer<typeof BatchIngestResponseSchema>;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;

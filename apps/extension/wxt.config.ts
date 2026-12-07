@@ -33,13 +33,17 @@ const selectorsUrl =
 	readEnvValue(path.join(envDir, ".env"), "WXT_SELECTORS_URL") ??
 	readEnvValue(path.join(__dirname, ".env"), "WXT_SELECTORS_URL") ??
 	"https://raw.githubusercontent.com/ZNAXNOR/Daam/refs/heads/Dev/Plugin/apps/extension/src/config/selectors.json";
+const exclusionsUrl =
+	readEnvValue(path.join(envDir, ".env"), "WXT_EXCLUSIONS_URL") ??
+	readEnvValue(path.join(__dirname, ".env"), "WXT_EXCLUSIONS_URL") ??
+	"https://raw.githubusercontent.com/ZNAXNOR/Daam/refs/heads/Dev/Plugin/apps/extension/src/config/exclusions.json";
 
 // See https://wxt.dev/api/reference/wxt/interfaces/inlineconfig.html
 export default defineConfig({
 	manifest: {
 		name: "Daam — Price Intelligence",
 		description: "Crowdsourced price verification and fake-discount detector.",
-		permissions: ["storage", "alarms"],
+		permissions: ["storage", "alarms", "tabs"],
 		host_permissions: [
 			`${apiOrigin}/*`,
 			...AMAZON_DOMAINS,
@@ -54,6 +58,7 @@ export default defineConfig({
 			define: {
 				"import.meta.env.WXT_API_URL": JSON.stringify(apiUrl),
 				"import.meta.env.WXT_SELECTORS_URL": JSON.stringify(selectorsUrl),
+				"import.meta.env.WXT_EXCLUSIONS_URL": JSON.stringify(exclusionsUrl),
 			},
 			plugins: [tailwindcss()],
 		};

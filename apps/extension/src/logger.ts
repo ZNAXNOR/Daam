@@ -8,4 +8,10 @@ export const logger = {
 	dataSendFailed(): void {
 		console.error("[Daam] Data send failed");
 	},
+	contributionUpdateFailed(): void {
+		console.error("[Daam] Contribution count update failed");
+	},
+	reportFailed(): void {
+		console.error("[Daam] Extractor issue report failed");
+	},
 };

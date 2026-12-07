@@ -3,14 +3,20 @@
 		"asin": ["input#ASIN", "input[name='ASIN']", "[data-asin]"],
 		"title": ["#productTitle", "#title"],
 		"dealPrice": [
-			"input[name='items[0.base][customerVisiblePrice][amount]']",
+			"#corePriceDisplay_desktop_feature_div #apex-pricetopay-accessibility-label",
+			"#corePriceDisplay_desktop_feature_div .priceToPay .a-price-whole",
 			"#corePriceDisplay_desktop_feature_div .a-price .a-offscreen",
+			"#twister-plus-price-data-price",
+			"input[name='items[0.base][customerVisiblePrice][amount]']",
 			"#apex_desktop .a-price .a-offscreen",
 			"#priceblock_dealprice",
 			"#priceblock_ourprice"
 		],
 		"buyBoxPrice": [
+			"#corePriceDisplay_desktop_feature_div #apex-pricetopay-accessibility-label",
+			"#corePriceDisplay_desktop_feature_div .priceToPay .a-price-whole",
 			"#corePriceDisplay_desktop_feature_div .a-price .a-offscreen",
+			"#twister-plus-price-data-price",
 			"#apex_desktop .a-price .a-offscreen",
 			"input[name='items[0.base][customerVisiblePrice][amount]']"
 		],
@@ -41,6 +47,34 @@
 		"lowestNewPrice": ["#olpLinkWidget_feature_div .a-color-price", "#aod-offer-price"],
 		"brand": ["#bylineInfo"],
 		"categoryPath": ["#wayfinding-breadcrumbs_feature_div"],
-		"imageUrl": ["#landingImage", "#imgTagWrapperId img"]
+		"imageUrl": ["#landingImage", "#imgTagWrapperId img"],
+		"search": {
+			"card": "div[data-component-type=\"s-search-result\"][data-asin]",
+			"title": ["h2 span", "h2 a span"],
+			"price": [
+				".a-price[data-a-color='base'] .a-offscreen",
+				".a-price .a-price-whole"
+			],
+			"mrp": [".a-price[data-a-color='secondary'] .a-offscreen"],
+			"image": ["img.s-image"],
+			"rating": ["[aria-label*='out of 5 stars']"],
+			"reviews": ["[aria-label*='ratings']"],
+			"sponsored": [".puis-sponsored-label-text"]
+		},
+		"carousel": {
+			"containers": [
+				"#sp_detail",
+				"#sp_detail2",
+				"#similarities_feature_div",
+				"#HLCXComparisonTable",
+				".a-carousel-container"
+			],
+			"card": [
+				".a-carousel-card",
+				"td.comparison_baseitem_column",
+				"td.comparison_other_attribute_data"
+			],
+			"price": [".a-price .a-offscreen", ".a-price-whole", ".p13n-sc-price"]
+		}
 	}
 }

@@ -1,10 +1,31 @@
-import type { ProductIntelligenceResponse, ProductPayload, StorePlatform } from "@daam/contracts";
-import { isProductIntelligenceResponse } from "@daam/contracts";
+import type {
+	BatchIngestResponse,
+	ExtractorReportRequest,
+	ProductIntelligenceResponse,
+	ProductPayload,
+	StatsResponse,
+	StorePlatform,
+} from "@daam/contracts";
+import {
+	BatchIngestRequestSchema,
+	BatchIngestResponseSchema,
+	isExtractorReportResponse,
+	isProductIntelligenceResponse,
+} from "@daam/contracts";
+import bundledExclusions from "../src/config/exclusions.json";
+import { loadExclusions, isExcludedUrl } from "../src/config/exclusionLoader";
+import { loadSelectors } from "../src/config/selectorLoader";
+import { isPageDiagnostic, type PageDiagnostic } from "../src/diagnostics";
+import type { BatchIngestMessage } from "../src/harvesting/messages";
 import { logger } from "../src/logger";
 
 interface ProductMessage {
-	type: "DAAM_PRODUCT_EXTRACTED";
+	type: "INGEST";
 	payload: ProductPayload;
+}
+
+interface FetchGlobalStatsMessage {
+	type: "FETCH_GLOBAL_STATS";
 }
 
 interface FetchProductIntelligenceMessage {
@@ -19,10 +40,22 @@ interface CancelProductIntelligenceMessage {
 	requestId: string;
 }
 
+interface InspectActiveTabMessage {
+	type: "INSPECT_ACTIVE_TAB";
+}
+
+interface TriggerManualFetchMessage {
+	type: "TRIGGER_MANUAL_FETCH";
+}
+
 type DaamRuntimeMessage =
 	| ProductMessage
+	| BatchIngestMessage
+	| FetchGlobalStatsMessage
 	| FetchProductIntelligenceMessage
-	| CancelProductIntelligenceMessage;
+	| CancelProductIntelligenceMessage
+	| InspectActiveTabMessage
+	| TriggerManualFetchMessage;
 
 const DEBOUNCE_MS = 5 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 5_000;
@@ -32,6 +65,21 @@ const PENDING_INGESTION_PREFIX = "daam:pending-ingestion:";
 const MIN_ALARM_DELAY_MS = 30_000;
 const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
 const API_URL = (import.meta.env.WXT_API_URL ?? "http://localhost:3000").replace(/\/$/, "");
+const SELECTOR_VERSION = "bundled-v1";
+const USER_CONTRIBUTIONS_KEY = "daam_user_contributions";
+
+const PLATFORM_DOMAINS: Partial<Record<StorePlatform, string>> = {
+	amazon_in: "amazon.in",
+	amazon_com: "amazon.com",
+	amazon_uk: "amazon.co.uk",
+	amazon_de: "amazon.de",
+	amazon_ca: "amazon.ca",
+	amazon_jp: "amazon.co.jp",
+	amazon_au: "amazon.com.au",
+	flipkart: "flipkart.com",
+	walmart: "walmart.com",
+	target: "target.com",
+};
 
 interface SyncStatus {
 	stage: "idle" | "pushing" | "pushed" | "error";
@@ -48,7 +96,9 @@ interface PendingIngestion {
 
 const inFlightIngestions = new Map<string, Promise<unknown>>();
 const intelligenceRequests = new Map<string, AbortController>();
+const activeReports = new Map<string, Promise<PageDiagnostic>>();
 let pendingFlush: Promise<void> | null = null;
+let contributionUpdates = Promise.resolve();
 
 function delay(milliseconds: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -56,6 +106,65 @@ function delay(milliseconds: number): Promise<void> {
 
 function isRetryableStatus(status: number): boolean {
 	return status === 408 || status === 429 || status >= 500;
+}
+
+function isStatsResponse(value: unknown): value is StatsResponse {
+	if (
+		typeof value !== "object" ||
+		value === null ||
+		!("totalProducts" in value) ||
+		!("totalSnapshots" in value)
+	) {
+		return false;
+	}
+	return (
+		typeof value.totalProducts === "number" &&
+		Number.isSafeInteger(value.totalProducts) &&
+		value.totalProducts >= 0 &&
+		typeof value.totalSnapshots === "number" &&
+		Number.isSafeInteger(value.totalSnapshots) &&
+		value.totalSnapshots >= 0
+	);
+}
+
+function incrementUserContributions(increment: number): Promise<void> {
+	if (!Number.isSafeInteger(increment) || increment <= 0) {
+		return Promise.reject(new Error("Contribution increment must be a positive integer."));
+	}
+	const update = contributionUpdates.then(async () => {
+		const stored = await browser.storage.local.get(USER_CONTRIBUTIONS_KEY);
+		const storedCount = stored[USER_CONTRIBUTIONS_KEY];
+		const current = storedCount === undefined ? 0 : storedCount;
+		if (
+			typeof current !== "number" ||
+			!Number.isSafeInteger(current) ||
+			current < 0 ||
+			!Number.isSafeInteger(current + increment)
+		) {
+			throw new Error("Stored contribution count is invalid.");
+		}
+		await browser.storage.local.set({
+			[USER_CONTRIBUTIONS_KEY]: current + increment,
+		});
+	});
+	contributionUpdates = update.then(
+		() => undefined,
+		() => undefined,
+	);
+	return update;
+}
+
+async function fetchGlobalStats(): Promise<StatsResponse | null> {
+	try {
+		const response = await fetchWithTimeout(`${API_URL}/api/v1/stats`);
+		if (!response.ok) {
+			return null;
+		}
+		const result: unknown = await response.json();
+		return isStatsResponse(result) ? result : null;
+	} catch {
+		return null;
+	}
 }
 
 async function fetchWithTimeout(endpoint: string, init?: RequestInit): Promise<Response> {
@@ -164,6 +273,13 @@ async function sendPendingIngestion(key: string, item: PendingIngestion): Promis
 			action: string;
 			productId: string;
 		};
+		if (result.success && result.action === "INSERTED_PRICE_CHANGE") {
+			try {
+				await incrementUserContributions(1);
+			} catch {
+				logger.contributionUpdateFailed();
+			}
+		}
 		await removePendingIfCurrent(key, item);
 		await browser.storage.session.set({
 			[`daam:last-sent:${item.payload.platform}:${item.payload.productId}`]: Date.now(),
@@ -268,6 +384,245 @@ async function setSyncStatus(stage: SyncStatus["stage"], message?: string): Prom
 	});
 }
 
+function platformForUrl(
+	url: URL,
+	selectorGroups: Awaited<ReturnType<typeof loadSelectors>>,
+): StorePlatform | null {
+	for (const platform of Object.keys(selectorGroups) as StorePlatform[]) {
+		const domain = PLATFORM_DOMAINS[platform];
+		if (domain && (url.hostname === domain || url.hostname.endsWith(`.${domain}`))) {
+			return platform;
+		}
+	}
+	return null;
+}
+
+function classifyUrl(url: string, platform?: StorePlatform): PageDiagnostic {
+	const hostname = (() => {
+		try {
+			return new URL(url).hostname;
+		} catch {
+			return "";
+		}
+	})();
+	if (platform) {
+		const parsed = new URL(url);
+		if (
+			platform === "amazon_in" &&
+			parsed.hostname === "www.amazon.in" &&
+			/^\/s(?:\/|$)/i.test(parsed.pathname)
+		) {
+			return {
+				state: "search",
+				url,
+				hostname,
+				platform,
+				domHints: ["URL /s"],
+			};
+		}
+		const isStrongProductPath = /\/(?:dp|gp\/product)(?:\/|$)/i.test(parsed.pathname);
+		const productId =
+			parsed.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1];
+		return {
+			state: isStrongProductPath ? "product_failed" : "unsure",
+			url,
+			hostname,
+			platform,
+			asin: productId,
+			failureReason: isStrongProductPath ? "A current price could not be read from this page." : undefined,
+			domHints: isStrongProductPath ? ["URL product path"] : [],
+		};
+	}
+	return {
+		state: "other_domain",
+		url,
+		hostname,
+		domHints: [],
+	};
+}
+
+function reportPageUrl(url: string): string {
+	try {
+		const parsedUrl = new URL(url);
+		return `${parsedUrl.origin}${parsedUrl.pathname}`;
+	} catch {
+		return url;
+	}
+}
+
+async function reportFailedProduct(
+	tabId: number,
+	diagnostic: PageDiagnostic,
+): Promise<PageDiagnostic> {
+	if (diagnostic.state !== "product_failed" || !diagnostic.platform) {
+		return diagnostic;
+	}
+
+	const key = `daam:auto-report:${tabId}:${diagnostic.platform}:${diagnostic.asin ?? "unknown"}`;
+	const stored = await browser.storage.session.get(key);
+	const previous = stored[key] as PageDiagnostic["issue"] | undefined;
+	if (previous) {
+		return { ...diagnostic, issue: previous };
+	}
+
+	const pending = activeReports.get(key);
+	if (pending) {
+		return pending;
+	}
+
+	const request: ExtractorReportRequest = {
+		platform: diagnostic.platform,
+		...(diagnostic.asin ? { asin: diagnostic.asin } : {}),
+		url: reportPageUrl(diagnostic.url),
+		failureReason: diagnostic.failureReason ?? "Price extraction failed.",
+		selectorVersion: SELECTOR_VERSION,
+		domHints: diagnostic.domHints,
+	};
+	const reportTask = (async (): Promise<PageDiagnostic> => {
+		let issue: PageDiagnostic["issue"] = { status: "failed" };
+		try {
+			const response = await fetchWithTimeout(`${API_URL}/api/v1/report`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(request),
+			});
+			const result: unknown = await response.json().catch(() => null);
+			if (response.ok && isExtractorReportResponse(result)) {
+				issue = {
+					status: result.status,
+					issueNumber: result.issueNumber,
+					issueUrl: result.issueUrl,
+				};
+			} else {
+				logger.reportFailed();
+			}
+		} catch {
+			logger.reportFailed();
+			issue = { status: "failed" };
+		}
+		await browser.storage.session.set({ [key]: issue });
+		return { ...diagnostic, issue };
+	})();
+	activeReports.set(key, reportTask);
+	try {
+		return await reportTask;
+	} finally {
+		activeReports.delete(key);
+	}
+}
+
+async function getActiveDiagnostic(forceFetch: boolean): Promise<PageDiagnostic> {
+	const [tab] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+	if (!tab?.url || tab.id === undefined) {
+		return { state: "unsure", url: "", hostname: "", domHints: [] };
+	}
+	let parsedUrl: URL;
+	try {
+		parsedUrl = new URL(tab.url);
+	} catch {
+		return { state: "excluded", url: tab.url, hostname: "", domHints: [] };
+	}
+	if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
+		return {
+			state: "excluded",
+			url: tab.url,
+			hostname: parsedUrl.hostname,
+			domHints: [],
+		};
+	}
+	const isAmazonSearchPage =
+		parsedUrl.hostname === "www.amazon.in" && /^\/s(?:\/|$)/i.test(parsedUrl.pathname);
+	if (!isAmazonSearchPage && isExcludedUrl(tab.url, bundledExclusions)) {
+		return {
+			state: "excluded",
+			url: tab.url,
+			hostname: parsedUrl.hostname,
+			domHints: [],
+		};
+	}
+	const exclusions = await loadExclusions();
+	if (!isAmazonSearchPage && isExcludedUrl(tab.url, exclusions)) {
+		return {
+			state: "excluded",
+			url: tab.url,
+			hostname: parsedUrl.hostname,
+			domHints: [],
+		};
+	}
+	const selectorGroups = await loadSelectors();
+	const platform = platformForUrl(parsedUrl, selectorGroups);
+	const fallback = classifyUrl(tab.url, platform ?? undefined);
+	if (!platform) {
+		return fallback;
+	}
+
+	try {
+		const response: unknown = await browser.tabs.sendMessage(tab.id, {
+			type: forceFetch ? "RUN_MANUAL_FETCH" : "READ_PAGE_DIAGNOSTIC",
+		});
+		if (isPageDiagnostic(response)) {
+			return reportFailedProduct(tab.id, response);
+		}
+	} catch {
+		// Pages without a matching content script are classified from the URL below.
+	}
+	return reportFailedProduct(tab.id, fallback);
+}
+
+async function sendBatchIngestion(message: BatchIngestMessage): Promise<unknown> {
+	const parsedRequest = BatchIngestRequestSchema.safeParse({
+		platform: message.platform,
+		items: message.items,
+	});
+	if (!parsedRequest.success) {
+		return { errorCode: "BATCH_INGEST_INVALID", verdicts: {} };
+	}
+
+	const source = parsedRequest.data.items[0]?.source ?? "pdp";
+	const sourceLabel = source === "search" ? "search" : source === "carousel" ? "carousel" : "PDP";
+	try {
+		await setSyncStatus(
+			"pushing",
+			`Indexing ${parsedRequest.data.items.length} items from ${sourceLabel}`,
+		);
+		const response = await fetchWithTimeout(`${API_URL}/api/v1/ingest/batch`, {
+			method: "POST",
+			headers: { "Content-Type": "application/json" },
+			body: JSON.stringify(parsedRequest.data),
+			keepalive: true,
+		});
+		if (!response.ok) {
+			logger.dataSendFailed();
+			await setSyncStatus("error", `Batch sync error (${response.status})`);
+			return { errorCode: "BATCH_INGEST_REJECTED", verdicts: {} };
+		}
+
+		const result = BatchIngestResponseSchema.safeParse(await response.json());
+		if (!result.success) {
+			logger.dataFetchFailed();
+			await setSyncStatus("error", "Batch response was invalid");
+			return { errorCode: "BATCH_INGEST_INVALID_RESPONSE", verdicts: {} };
+		}
+
+		await setSyncStatus(
+			"pushed",
+			`Indexed ${result.data.ingestedCount} items from ${sourceLabel}`,
+		);
+		if (result.data.ingestedCount > 0) {
+			try {
+				await incrementUserContributions(result.data.ingestedCount);
+			} catch {
+				logger.contributionUpdateFailed();
+			}
+		}
+		return result.data satisfies BatchIngestResponse;
+	} catch {
+		logger.dataSendFailed();
+		await setSyncStatus("error", "Batch sync failed");
+		return { errorCode: "BATCH_INGEST_FAILED", verdicts: {} };
+	}
+}
+
 export default defineBackground(() => {
 	browser.alarms.onAlarm.addListener((alarm) => {
 		if (alarm.name === RETRY_ALARM) {
@@ -283,6 +638,19 @@ export default defineBackground(() => {
 	void flushPendingIngestions();
 
 	browser.runtime.onMessage.addListener(async (message: DaamRuntimeMessage) => {
+		if (message.type === "INGEST_BATCH") {
+			return sendBatchIngestion(message);
+		}
+		if (message.type === "FETCH_GLOBAL_STATS") {
+			return fetchGlobalStats();
+		}
+		if (message.type === "INSPECT_ACTIVE_TAB") {
+			return getActiveDiagnostic(false);
+		}
+		if (message.type === "TRIGGER_MANUAL_FETCH") {
+			return getActiveDiagnostic(true);
+		}
+
 		if (message.type === "CANCEL_PRODUCT_INTELLIGENCE") {
 			intelligenceRequests.get(message.requestId)?.abort();
 			return;
@@ -335,7 +703,7 @@ export default defineBackground(() => {
 			}
 		}
 
-		if (message.type !== "DAAM_PRODUCT_EXTRACTED") {
+		if (message.type !== "INGEST") {
 			return;
 		}
 

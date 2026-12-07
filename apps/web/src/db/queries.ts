@@ -1,9 +1,10 @@
-import { and, asc, desc, eq, gt, gte, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, sql } from "drizzle-orm";
 import type {
 	FulfillmentType,
 	ProductIntelligenceHistoryPoint,
 	ProductIntelligenceResponse,
 	ProductSignals,
+	MiniVerdict,
 	ProductVerdict,
 } from "@daam/contracts";
 import { db } from "./index";
@@ -105,6 +106,41 @@ export async function findLatestPriceHistory(productId: number) {
 		.limit(1);
 
 	return latest;
+}
+
+type PriceHistorySnapshotInput = {
+	dealPrice: number;
+	listPrice: number | null | undefined;
+	inStock: boolean;
+	sellerName: string | null | undefined;
+};
+
+type PriceHistorySnapshotDecision = "insert" | "skip" | "anomaly";
+
+const PRICE_HISTORY_HEARTBEAT_MS = 24 * 60 * 60 * 1000;
+const MAX_ACCEPTED_PRICE_DROP = 0.15;
+
+export function getPriceHistorySnapshotDecision(
+	latest: Awaited<ReturnType<typeof findLatestPriceHistory>>,
+	incoming: PriceHistorySnapshotInput,
+	now = Date.now(),
+): PriceHistorySnapshotDecision {
+	if (!latest) {
+		return "insert";
+	}
+
+	const changed =
+		latest.dealPrice !== incoming.dealPrice ||
+		(incoming.listPrice !== undefined && latest.listPrice !== incoming.listPrice) ||
+		latest.inStock !== incoming.inStock ||
+		(incoming.sellerName !== undefined && latest.sellerName !== incoming.sellerName);
+	const heartbeatDue = now - latest.recordedAt.getTime() >= PRICE_HISTORY_HEARTBEAT_MS;
+	if (!changed && !heartbeatDue) {
+		return "skip";
+	}
+
+	const priceDrop = (latest.dealPrice - incoming.dealPrice) / latest.dealPrice;
+	return priceDrop > MAX_ACCEPTED_PRICE_DROP ? "anomaly" : "insert";
 }
 
 export async function updateLatestPriceHistory(
@@ -223,6 +259,95 @@ function createVerdict(
 	}
 
 	return { code: "fair_price", label: "Fair Price", tone: "neutral" };
+}
+
+export async function getMiniVerdicts(
+	platformName: string,
+	productIds: string[],
+): Promise<Record<string, MiniVerdict>> {
+	const uniqueProductIds = [...new Set(productIds)];
+	const verdicts = new Map<string, MiniVerdict>();
+	if (uniqueProductIds.length === 0) {
+		return {};
+	}
+
+	const since = new Date(Date.now() - HISTORY_WINDOW_MS);
+	const rows = await db
+		.select({
+			productId: products.productId,
+			dealPrice: priceHistory.dealPrice,
+			mrp: priceHistory.mrp,
+			inStock: priceHistory.inStock,
+			recordedAt: priceHistory.recordedAt,
+		})
+		.from(products)
+		.innerJoin(platforms, eq(products.platformId, platforms.id))
+		.leftJoin(
+			priceHistory,
+			and(eq(priceHistory.productId, products.id), gte(priceHistory.recordedAt, since)),
+		)
+		.where(
+			and(
+				eq(platforms.name, platformName),
+				inArray(products.productId, uniqueProductIds),
+			),
+		)
+		.orderBy(asc(products.productId), asc(priceHistory.recordedAt), asc(priceHistory.id));
+
+	const historyByProduct = new Map<
+		string,
+		{
+			history: ProductIntelligenceHistoryPoint[];
+			availableHistory: ProductIntelligenceHistoryPoint[];
+		}
+	>();
+	for (const productId of uniqueProductIds) {
+		historyByProduct.set(productId, { history: [], availableHistory: [] });
+	}
+	for (const row of rows) {
+		if (row.dealPrice === null || row.recordedAt === null) {
+			continue;
+		}
+
+		const productHistory = historyByProduct.get(row.productId);
+		if (!productHistory) {
+			continue;
+		}
+		const point: ProductIntelligenceHistoryPoint = {
+			timestamp: row.recordedAt.toISOString(),
+			effectivePrice: row.dealPrice,
+			...(row.mrp === null ? {} : { mrp: row.mrp }),
+		};
+		productHistory.history.push(point);
+		if (row.inStock) {
+			productHistory.availableHistory.push(point);
+		}
+	}
+
+	for (const [productId, productHistory] of historyByProduct) {
+		const statsHistory =
+			productHistory.availableHistory.length > 0
+				? productHistory.availableHistory
+				: productHistory.history;
+		if (statsHistory.length === 0) {
+			verdicts.set(productId, {
+				code: "tracking_started",
+				label: "Tracking Started",
+				tone: "neutral",
+				medianPrice: null,
+			});
+			continue;
+		}
+
+		const medianPrice = median(statsHistory.map((point) => point.effectivePrice));
+		const verdict: ProductVerdict =
+			productHistory.availableHistory.length > 0
+				? createVerdict(productHistory.availableHistory, medianPrice)
+				: { code: "tracking_started", label: "Tracking Started", tone: "neutral" };
+		verdicts.set(productId, { ...verdict, medianPrice });
+	}
+
+	return Object.fromEntries(verdicts);
 }
 
 export async function getProductIntelligence(

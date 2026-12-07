@@ -1,0 +1,1 @@
+CREATE INDEX "price_history_product_recorded_at_idx" ON "price_history" USING btree ("product_id","recorded_at" DESC NULLS LAST);
