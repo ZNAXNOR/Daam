@@ -21,17 +21,68 @@ function queryFirst(root: Element, selectors: string[]): Element | null {
 	return null;
 }
 
-function readText(root: Element, selectors: string[]): string | null {
-	return queryFirst(root, selectors)?.textContent?.trim() || null;
+function readCardTitle(root: Element, selectors: string[]): string | null {
+	for (const selector of selectors) {
+		const candidate = queryFirst(root, [selector]);
+		const title =
+			candidate?.getAttribute("alt") ||
+			candidate?.getAttribute("title") ||
+			candidate?.textContent?.trim() ||
+			candidate?.querySelector("img[alt]")?.getAttribute("alt") ||
+			null;
+		const normalized = title?.replace(/\s+/g, " ").trim().slice(0, 300) ?? "";
+		if (normalized) {
+			return normalized;
+		}
+	}
+	return null;
+}
+
+function readPrice(root: Element, selectors: string[]): number | null {
+	for (const selector of selectors) {
+		try {
+			const candidates = [
+				...(root.matches(selector) ? [root] : []),
+				...root.querySelectorAll(selector),
+			];
+			for (const candidate of candidates) {
+				const price =
+					parsePrice(candidate.getAttribute("data-csa-c-price-to-pay")) ??
+					parsePrice(candidate.textContent);
+				if (price !== null) {
+					return price;
+				}
+			}
+		} catch {
+			continue;
+		}
+	}
+	return null;
+}
+
+function readFallbackPrice(card: Element): number | null {
+	const secondaryOffer = card.querySelector('[data-cy="secondary-offer-recipe"]');
+	return (
+		(secondaryOffer
+			? readPrice(secondaryOffer, ["[data-csa-c-price-to-pay]"])
+			: null) ??
+		readPrice(card, ["[data-csa-c-price-to-pay]"]) ??
+		(secondaryOffer ? parsePrice(secondaryOffer.textContent) : null)
+	);
 }
 
 function parsePrice(value: string | null): number | null {
-	const match = value?.replace(/\s/g, "").match(/\d[\d,]*(?:\.\d+)?/);
-	if (!match) {
-		return null;
+	const candidates = value?.replace(/\s/g, "").match(/\d[\d,]*(?:\.\d+)?/g) ?? [];
+	for (const candidate of candidates) {
+		const price = Number(candidate.replaceAll(",", ""));
+		if (Number.isFinite(price) && price > 0) {
+			const roundedPrice = Math.round(price);
+			if (roundedPrice > 0) {
+				return roundedPrice;
+			}
+		}
 	}
-	const price = Number(match[0].replaceAll(",", ""));
-	return Number.isFinite(price) && price > 0 ? Math.round(price) : null;
+	return null;
 }
 
 function readImageUrl(root: Element, selectors?: string[]): string | null {
@@ -53,9 +104,9 @@ function readImageUrl(root: Element, selectors?: string[]): string | null {
 
 function readAsin(card: Element): string | null {
 	const candidates = [
-		card.getAttribute("data-asin"),
+		card.getAttribute("data-asin")?.trim(),
 		...Array.from(card.querySelectorAll("[data-asin]")).map((el) =>
-			el.getAttribute("data-asin"),
+			el.getAttribute("data-asin")?.trim(),
 		),
 		...Array.from(card.querySelectorAll<HTMLAnchorElement>('a[href*="/dp/"], a[href*="/gp/product/"]'))
 			.map((link) => link.href.match(PRODUCT_PATH_PATTERN)?.[1] ?? null),
@@ -87,12 +138,16 @@ export function extractSearchCard(
 	card: Element,
 	selectors: AmazonSearchSelectors,
 ): ProductIngestItem | null {
-	const productId = card.getAttribute("data-asin")?.trim().toUpperCase();
-	if (!productId || !ASIN_PATTERN.test(productId)) {
+	const productId = readAsin(card);
+	if (!productId) {
 		return null;
 	}
-	const title = readText(card, selectors.title);
-	const dealPrice = parsePrice(readText(card, selectors.price));
+	const priceScope = card.querySelector('[data-cy="price-recipe"]') ?? card;
+	const title = readCardTitle(card, selectors.title);
+	let dealPrice = readPrice(priceScope, selectors.price);
+	if (dealPrice === null) {
+		dealPrice = readFallbackPrice(card);
+	}
 	if (!title || dealPrice === null) {
 		return null;
 	}
@@ -107,8 +162,8 @@ export function extractSearchCard(
 	if (selectors.sponsored && queryFirst(card, selectors.sponsored)) {
 		item.isSponsored = true;
 	}
-	const mrp = parsePrice(readText(card, selectors.mrp));
-	if (mrp !== null) {
+	const mrp = readPrice(priceScope, selectors.mrp);
+	if (mrp !== null && mrp > dealPrice) {
 		item.mrp = mrp;
 	}
 	return item;
@@ -123,9 +178,9 @@ export function extractCarouselCard(
 		return null;
 	}
 
-	const dealPrice = parsePrice(readText(card, selectors.price));
+	const dealPrice = readPrice(card, selectors.price) ?? readFallbackPrice(card);
 	const title =
-		card.querySelector("img[alt]")?.getAttribute("alt")?.trim() ||
+		readCardTitle(card, selectors.title) ||
 		card.querySelector<HTMLAnchorElement>('a[href*="/dp/"], a[href*="/gp/product/"]')
 			?.textContent?.trim() ||
 		card.querySelector("[title]")?.getAttribute("title")?.trim() ||

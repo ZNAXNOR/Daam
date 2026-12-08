@@ -12,6 +12,7 @@ import {
 import type { BatchIngestMessage } from "./messages";
 import { logger } from "../logger";
 import { insertMiniBadge } from "../ui/components/MiniBadge";
+import { sendRuntimeMessage } from "../utils/messaging";
 
 type HarvestCard = {
 	element: Element;
@@ -31,11 +32,14 @@ type IdleWindow = Window & {
 };
 
 interface BatchHarvesterOptions {
-	pageType: "search" | "pdp";
+	pageType: "listing" | "pdp";
 	searchSelectors?: AmazonSearchSelectors;
 	carouselSelectors?: AmazonCarouselSelectors;
 	mainProductId?: string | null;
 }
+
+const PDP_PROTECTED_CARD_SELECTOR =
+	"#leftCol, #centerCol, #rightCol, #twister, #tp-inline-twister-dim-values-container, #buybox";
 
 export class BatchHarvester {
 	private readonly capturedAsins = new Set<string>();
@@ -43,7 +47,8 @@ export class BatchHarvester {
 	private readonly cachedVerdicts = new Map<string, MiniVerdict>();
 	private readonly pendingItems = new Map<string, ProductIngestItem>();
 	private readonly queue: HarvestCard[] = [];
-	private readonly queuedElements = new Set<Element>();
+	private queuedElements = new WeakSet<Element>();
+	private readonly pendingAddedSubtrees = new Set<Element>();
 	private readonly idleWindow = window as IdleWindow;
 	private readonly badgeUpdates = new Map<string, MiniVerdict>();
 	private carouselObserver: IntersectionObserver | null = null;
@@ -51,7 +56,9 @@ export class BatchHarvester {
 	private isScrolling = false;
 	private badgeFrameScheduled = false;
 	private flushTimer: ReturnType<typeof setTimeout> | null = null;
+	private retryTimer: ReturnType<typeof setTimeout> | null = null;
 	private scrollTimer: ReturnType<typeof setTimeout> | null = null;
+	private addedSubtreeTimer: ReturnType<typeof setTimeout> | null = null;
 	private flushing = false;
 
 	constructor(private readonly options: BatchHarvesterOptions) {
@@ -66,17 +73,37 @@ export class BatchHarvester {
 	}
 
 	start(): void {
-		if (this.options.pageType === "search") {
+		if (this.options.pageType === "listing") {
 			this.scanSearch();
 		} else {
 			this.observeCarousels();
 		}
+		this.observeAddedNodes();
 		window.addEventListener("scroll", this.handleScroll, { passive: true });
 	}
 
-	rescanSearch(): void {
-		if (this.options.pageType === "search") {
+	rescanSearch(reset = false): void {
+		if (this.options.pageType === "listing") {
+			if (reset) {
+				this.resetSearchState();
+			}
 			this.scanSearch();
+		}
+	}
+
+	resetSearchState(): void {
+		if (this.options.pageType !== "listing") {
+			return;
+		}
+		this.capturedAsins.clear();
+		this.cardsByAsin.clear();
+		this.queuedElements = new WeakSet<Element>();
+		this.queue.length = 0;
+		this.badgeUpdates.clear();
+		this.pendingAddedSubtrees.clear();
+		if (this.addedSubtreeTimer !== null) {
+			clearTimeout(this.addedSubtreeTimer);
+			this.addedSubtreeTimer = null;
 		}
 	}
 
@@ -96,7 +123,74 @@ export class BatchHarvester {
 		if (!selectors) {
 			return;
 		}
-		this.enqueueCards(document, [selectors.card], "search");
+		this.enqueueCards(document, selectors.card, "search");
+	}
+
+	private observeAddedNodes(): void {
+		const root = document.querySelector("#a-page") ?? document.body;
+		if (!root) {
+			return;
+		}
+
+		const observer = new MutationObserver((records) => {
+			for (const record of records) {
+				for (const node of record.addedNodes) {
+					if (
+						node instanceof Element &&
+						!node.closest(".daam-mini-badge, [data-daam-ui='true']")
+					) {
+						this.pendingAddedSubtrees.add(node);
+					}
+				}
+			}
+			if (this.pendingAddedSubtrees.size === 0) {
+				return;
+			}
+			if (this.addedSubtreeTimer !== null) {
+				clearTimeout(this.addedSubtreeTimer);
+			}
+			this.addedSubtreeTimer = setTimeout(() => {
+				this.addedSubtreeTimer = null;
+				const pendingSubtrees = new Set(this.pendingAddedSubtrees);
+				this.pendingAddedSubtrees.clear();
+				const subtrees = [...pendingSubtrees].filter((subtree) => {
+					if (!subtree.isConnected) {
+						return false;
+					}
+					for (
+						let parent = subtree.parentElement;
+						parent;
+						parent = parent.parentElement
+					) {
+						if (pendingSubtrees.has(parent)) {
+							return false;
+						}
+					}
+					return true;
+				});
+				if (this.options.pageType === "listing") {
+					const selectors = this.options.searchSelectors;
+					if (selectors) {
+						for (const subtree of subtrees) {
+							this.enqueueAddedSubtree(subtree, selectors.card, "search");
+						}
+					}
+					return;
+				}
+				const selectors = this.options.carouselSelectors;
+				if (selectors) {
+					for (const subtree of subtrees) {
+						this.enqueueAddedSubtree(subtree, selectors.card, "carousel");
+					}
+				}
+			}, 500);
+		});
+		observer.observe(root, {
+			childList: true,
+			subtree: true,
+			attributes: false,
+			characterData: false,
+		});
 	}
 
 	private observeCarousels(): void {
@@ -104,6 +198,7 @@ export class BatchHarvester {
 		if (!selectors) {
 			return;
 		}
+		this.enqueueCards(document, selectors.card, "carousel");
 		const containers = new Set<Element>();
 		for (const selector of selectors.containers) {
 			try {
@@ -150,6 +245,9 @@ export class BatchHarvester {
 		const elements = new Set<Element>();
 		for (const selector of selectors) {
 			try {
+				if (root instanceof Element && root.matches(selector)) {
+					elements.add(root);
+				}
 				for (const element of root.querySelectorAll(selector)) {
 					elements.add(element);
 				}
@@ -158,13 +256,44 @@ export class BatchHarvester {
 			}
 		}
 		for (const element of elements) {
-			if (this.queuedElements.has(element)) {
-				continue;
-			}
-			this.queuedElements.add(element);
-			this.queue.push({ element, source });
+			this.enqueueCardElement(element, source);
 		}
 		this.scheduleIdleWork();
+	}
+
+	private enqueueAddedSubtree(
+		subtree: Element,
+		selectors: string[],
+		source: HarvestCard["source"],
+	): void {
+		this.enqueueCards(subtree, selectors, source);
+		if (subtree.closest(".daam-mini-badge, [data-daam-ui='true']")) {
+			return;
+		}
+
+		const ancestors = new Set<Element>();
+		for (const selector of selectors) {
+			try {
+				const ancestor = subtree.closest(selector);
+				if (ancestor && ancestor !== subtree) {
+					ancestors.add(ancestor);
+				}
+			} catch {
+				continue;
+			}
+		}
+		for (const ancestor of ancestors) {
+			this.enqueueCardElement(ancestor, source);
+		}
+		this.scheduleIdleWork();
+	}
+
+	private enqueueCardElement(element: Element, source: HarvestCard["source"]): void {
+		if (this.queuedElements.has(element)) {
+			return;
+		}
+		this.queuedElements.add(element);
+		this.queue.push({ element, source });
 	}
 
 	private scheduleIdleWork(): void {
@@ -191,13 +320,19 @@ export class BatchHarvester {
 			return;
 		}
 
-		while (this.queue.length > 0 && deadline.timeRemaining() > 5 && !this.isScrolling) {
+		let processed = 0;
+		while (
+			this.queue.length > 0 &&
+			!this.isScrolling &&
+			(deadline.didTimeout ? processed < 5 : deadline.timeRemaining() > 5)
+		) {
 			const card = this.queue.shift();
 			if (!card) {
 				continue;
 			}
 			this.queuedElements.delete(card.element);
 			this.processCard(card);
+			processed += 1;
 		}
 
 		if (this.queue.length > 0) {
@@ -211,6 +346,12 @@ export class BatchHarvester {
 
 	private processCard(card: HarvestCard): void {
 		if (!card.element.isConnected) {
+			return;
+		}
+		if (
+			this.options.pageType === "pdp" &&
+			card.element.closest(PDP_PROTECTED_CARD_SELECTOR)
+		) {
 			return;
 		}
 		const item =
@@ -245,6 +386,9 @@ export class BatchHarvester {
 	}
 
 	private debounceFlush(): void {
+		if (this.retryTimer !== null) {
+			return;
+		}
 		if (this.flushTimer !== null) {
 			clearTimeout(this.flushTimer);
 		}
@@ -254,11 +398,36 @@ export class BatchHarvester {
 		}, 2_000);
 	}
 
-	private async flushPendingBatch(): Promise<void> {
+	private scheduleRetryFlush(batchRetries: number): void {
+		if (this.flushTimer !== null) {
+			clearTimeout(this.flushTimer);
+			this.flushTimer = null;
+		}
+		if (this.retryTimer !== null) {
+			clearTimeout(this.retryTimer);
+		}
+		this.retryTimer = setTimeout(() => {
+			this.retryTimer = null;
+			void this.flushPendingBatch(batchRetries);
+		}, 3_000);
+	}
+
+	private requeueFailedItems(items: ProductIngestItem[], batchRetries: number): void {
+		for (const item of items) {
+			this.pendingItems.set(item.productId, item);
+			this.capturedAsins.delete(item.productId);
+		}
+		if (batchRetries < 1) {
+			this.scheduleRetryFlush(batchRetries + 1);
+		}
+	}
+
+	private async flushPendingBatch(batchRetries = 0): Promise<void> {
 		if (this.flushing || this.pendingItems.size === 0) {
 			return;
 		}
 		this.flushing = true;
+		let failed = false;
 		const items = [...this.pendingItems.values()].slice(0, 60);
 		for (const item of items) {
 			this.pendingItems.delete(item.productId);
@@ -270,12 +439,16 @@ export class BatchHarvester {
 				platform: "amazon_in",
 				items,
 			};
-			const response: unknown = await browser.runtime.sendMessage(message);
+			const response: unknown = await sendRuntimeMessage(message);
 			const parsed = BatchIngestResponseSchema.safeParse(response);
 			if (!parsed.success) {
 				logger.dataFetchFailed();
-				this.releaseItems(items);
+				failed = true;
+				this.requeueFailedItems(items, batchRetries);
 				return;
+			}
+			for (const item of items) {
+				this.capturedAsins.add(item.productId);
 			}
 			for (const [productId, verdict] of Object.entries(parsed.data.verdicts)) {
 				this.cachedVerdicts.set(productId, verdict);
@@ -284,18 +457,13 @@ export class BatchHarvester {
 			this.scheduleBadgeUpdates();
 		} catch {
 			logger.dataSendFailed();
-			this.releaseItems(items);
+			failed = true;
+			this.requeueFailedItems(items, batchRetries);
 		} finally {
 			this.flushing = false;
-			if (this.pendingItems.size > 0) {
+			if (!failed && this.pendingItems.size > 0) {
 				this.debounceFlush();
 			}
-		}
-	}
-
-	private releaseItems(items: ProductIngestItem[]): void {
-		for (const item of items) {
-			this.capturedAsins.delete(item.productId);
 		}
 	}
 
@@ -314,7 +482,7 @@ export class BatchHarvester {
 				for (const card of cards) {
 					if (card.isConnected) {
 						const selectors =
-							this.options.pageType === "search"
+							this.options.pageType === "listing"
 								? this.options.searchSelectors?.price
 								: this.options.carouselSelectors?.price;
 						if (selectors) {

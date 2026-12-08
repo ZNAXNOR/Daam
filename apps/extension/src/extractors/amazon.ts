@@ -1,5 +1,6 @@
 import type { ProductPayload } from "@daam/contracts";
 import { loadSelectors } from "../config/selectorLoader";
+import { computeDHash } from "../hashing/dhash";
 
 interface AmazonSelectors {
 	asin: string[];
@@ -195,6 +196,38 @@ function readImageUrl(selectorList: string[] | undefined): string | null {
 	}
 }
 
+async function readImageHash(
+	productId: string,
+	selectorList: string[] | undefined,
+): Promise<string | null> {
+	const key = `daam:dhash:${productId}`;
+	try {
+		const cached = (await browser.storage.session.get(key))[key];
+		if (typeof cached === "string" && /^[0-9a-f]{16}$/i.test(cached)) {
+			return cached;
+		}
+	} catch {}
+
+	const imageElement = readElement(selectorList);
+	const image =
+		imageElement instanceof HTMLImageElement
+			? imageElement
+			: imageElement?.querySelector("img");
+	if (!(image instanceof HTMLImageElement) || !image.complete || image.naturalWidth === 0) {
+		return null;
+	}
+
+	try {
+		const imageHash = computeDHash(image);
+		try {
+			await browser.storage.session.set({ [key]: imageHash });
+		} catch {}
+		return imageHash;
+	} catch {
+		return null;
+	}
+}
+
 function parseFulfillment(value: string | null): ProductPayload["fulfillmentType"] {
 	if (!value) {
 		return "unknown";
@@ -270,6 +303,7 @@ export async function inspectAmazonPage(
 			: sellerContext
 				? "third_party"
 				: "unknown";
+	const imageHash = await readImageHash(productId, amazonSelectors.imageUrl);
 
 	return {
 		status: "ready",
@@ -285,6 +319,7 @@ export async function inspectAmazonPage(
 			brand: readBrand(readFirstValue(amazonSelectors.brand)),
 			categoryPath: readCategoryPath(amazonSelectors.categoryPath),
 			imageUrl: readImageUrl(amazonSelectors.imageUrl),
+			...(imageHash ? { imageHash } : {}),
 			buyBoxPrice: dealPrice,
 			listPrice: parsePrice(readFirstValue(amazonSelectors.mrp)),
 			couponDiscount: parseCoupon(readFirstValue(amazonSelectors.couponDiscount)),

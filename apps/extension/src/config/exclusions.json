@@ -3,7 +3,7 @@
 	"globalProtocols": ["chrome:", "edge:", "about:", "moz-extension:", "chrome-extension:"],
 	"domains": {
 		"amazon.in": {
-			"exactPaths": ["/", "/gp/cart/view.html", "/cart"],
+			"exactPaths": ["/gp/cart/view.html", "/cart"],
 			"pathPrefixes": [
 				"/gp/cart",
 				"/cart",
@@ -13,7 +13,11 @@
 				"/your-orders",
 				"/gp/css",
 				"/gp/your-account",
-				"/hz/wishlist"
+				"/hz/wishlist",
+				"/gp/help",
+				"/gp/sva",
+				"/flights",
+				"/gp/primecentral"
 			]
 		}
 	}

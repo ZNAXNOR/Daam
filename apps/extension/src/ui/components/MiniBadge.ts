@@ -133,6 +133,21 @@ export function insertMiniBadge(
 		existingBadge?.remove();
 		return;
 	}
+	const visiblePrices = Array.from(card.querySelectorAll<HTMLElement>(".a-price")).filter(
+		(price) => {
+			const style = window.getComputedStyle(price);
+			return (
+				price.getClientRects().length > 0 &&
+				style.display !== "none" &&
+				style.visibility !== "hidden"
+			);
+		},
+	);
+	const firstVisiblePrice = visiblePrices[0];
+	if (!firstVisiblePrice) {
+		existingBadge?.remove();
+		return;
+	}
 	const tooltip = verdict.medianPrice
 		? `${verdict.label} · 90d med ${formatMedianPrice(verdict.medianPrice)}`
 		: verdict.label;
@@ -144,22 +159,20 @@ export function insertMiniBadge(
 		return;
 	}
 
-	let priceElement: Element | null = null;
+	let priceContainer = firstVisiblePrice;
 	for (const selector of priceSelectors) {
 		try {
-			priceElement = card.querySelector(selector);
+			const priceElement = card.querySelector(selector);
+			const candidate = priceElement?.closest<HTMLElement>(".a-price");
+			if (candidate && visiblePrices.includes(candidate)) {
+				priceContainer = candidate;
+				break;
+			}
 		} catch {
 			continue;
 		}
-		if (priceElement) {
-			break;
-		}
-	}
-	if (!priceElement) {
-		return;
 	}
 
-	const priceContainer = priceElement.closest(".a-price") ?? priceElement;
 	const badge = document.createElement("span");
 	badge.className = "daam-mini-badge";
 	badge.dataset.tone = tone;

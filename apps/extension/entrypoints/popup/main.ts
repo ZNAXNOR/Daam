@@ -94,7 +94,7 @@ function stateLabel(diagnostic: PageDiagnostic | null): string {
 		case "other_domain":
 			return "Site not supported";
 		case "search":
-			return "Search results";
+			return "Listing / search results";
 		case "product_ok":
 			return "Product detected";
 		case "product_failed":
@@ -225,6 +225,8 @@ const footerMessage = van.derive(() => {
 			return "Ready to check this product";
 		case "product_failed":
 			return diagnostic.failureReason ?? "Price extraction failed";
+		case "search":
+			return "Listing page — batch tracking active";
 		case "unsure":
 			return "Product presence could not be confirmed";
 		default:

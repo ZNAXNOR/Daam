@@ -49,13 +49,36 @@
 		"categoryPath": ["#wayfinding-breadcrumbs_feature_div"],
 		"imageUrl": ["#landingImage", "#imgTagWrapperId img"],
 		"search": {
-			"card": "div[data-component-type=\"s-search-result\"][data-asin]",
-			"title": ["h2 span", "h2 a span"],
+			"card": [
+				"div[data-component-type=\"s-search-result\"][data-asin]",
+				"div.zg-grid-general-faceout",
+				"div.p13n-sc-uncoverable-faceout",
+				"div[data-testid=\"grid-deals-container\"] [data-asin]",
+				".feed-carousel-card",
+				".a-cardui [data-asin]",
+				"[data-asin]:not([data-asin=\"\"])"
+			],
+			"title": [
+				"h2 span",
+				"h2 a span",
+				".p13n-sc-truncate",
+				"._cDEzb_p13n-sc-css-line-clamp-3_g3dy1",
+				"img[alt]",
+				"a[href*='/dp/']",
+				"a[href*='/gp/product/']"
+			],
 			"price": [
 				".a-price[data-a-color='base'] .a-offscreen",
-				".a-price .a-price-whole"
+				".a-price .a-offscreen",
+				".a-price-whole",
+				".p13n-sc-price",
+				"._cDEzb_p13n-sc-price_3mJ9Z",
+				"span.a-color-price"
 			],
-			"mrp": [".a-price[data-a-color='secondary'] .a-offscreen"],
+			"mrp": [
+				".a-price[data-a-color='secondary'] .a-offscreen",
+				".a-price.a-text-price .a-offscreen"
+			],
 			"image": ["img.s-image"],
 			"rating": ["[aria-label*='out of 5 stars']"],
 			"reviews": ["[aria-label*='ratings']"],
@@ -67,14 +90,35 @@
 				"#sp_detail2",
 				"#similarities_feature_div",
 				"#HLCXComparisonTable",
-				".a-carousel-container"
+				".a-carousel-container",
+				"#sims-fbt",
+				"#rhf",
+				".feed-carousel"
+			],
+			"title": [
+				"h2 span",
+				"h2 a span",
+				".p13n-sc-truncate",
+				"._cDEzb_p13n-sc-css-line-clamp-3_g3dy1",
+				"img[alt]",
+				"a[href*='/dp/']",
+				"a[href*='/gp/product/']",
+				"[title]"
 			],
 			"card": [
 				".a-carousel-card",
 				"td.comparison_baseitem_column",
-				"td.comparison_other_attribute_data"
+				"td.comparison_other_attribute_data",
+				"#sims-fbt [data-asin]",
+				"[data-asin]:not([data-asin=\"\"])"
 			],
-			"price": [".a-price .a-offscreen", ".a-price-whole", ".p13n-sc-price"]
+			"price": [
+				".a-price[data-a-color='base'] .a-offscreen",
+				".a-price .a-offscreen",
+				".a-price-whole",
+				".p13n-sc-price",
+				"span.a-color-price"
+			]
 		}
 	}
 }

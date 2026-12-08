@@ -1,5 +1,6 @@
 import {
 	BatchIngestRequestSchema,
+	ProductIngestItemSchema,
 	type BatchIngestResponse,
 	type ProductIngestItem,
 } from "@daam/contracts";
@@ -37,6 +38,10 @@ function isRateLimitedResponse(): Response {
 		{ success: false, error: "Too many ingestion requests. Try again shortly." },
 		{ status: 429 },
 	);
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+	return typeof value === "object" && value !== null && !Array.isArray(value);
 }
 
 async function ingestItem(
@@ -102,25 +107,43 @@ export async function POST(request: Request): Promise<Response> {
 		);
 	}
 
-	const parsed = BatchIngestRequestSchema.safeParse(body);
-	if (!parsed.success) {
-		const tooManyItems = parsed.error.issues.some((issue) => issue.code === "too_big");
+	if (!isRecord(body)) {
 		return Response.json(
-			{
-				success: false,
-				error: tooManyItems
-					? "A batch may contain at most 60 items."
-					: "Request body is not a valid BatchIngestRequest.",
-			},
-			{ status: tooManyItems ? 413 : 422 },
+			{ success: false, error: "Request body is not a valid BatchIngestRequest." },
+			{ status: 422 },
 		);
 	}
 
-	const { platform, items } = parsed.data;
+	const parsedPlatform = BatchIngestRequestSchema.shape.platform.safeParse(body.platform);
+	if (!parsedPlatform.success || !Array.isArray(body.items)) {
+		return Response.json(
+			{ success: false, error: "Request body is not a valid BatchIngestRequest." },
+			{ status: 422 },
+		);
+	}
+	if (body.items.length > 60) {
+		return Response.json(
+			{ success: false, error: "A batch may contain at most 60 items." },
+			{ status: 413 },
+		);
+	}
+
+	const platform = parsedPlatform.data;
+	const items: ProductIngestItem[] = [];
+	let skippedCount = 0;
+	for (const rawItem of body.items) {
+		const parsedItem = ProductIngestItemSchema.safeParse(rawItem);
+		if (!parsedItem.success || !isPriceValid(parsedItem.data)) {
+			skippedCount += 1;
+			continue;
+		}
+		items.push(parsedItem.data);
+	}
+
 	if (items.length === 0) {
 		return Response.json({
 			ingestedCount: 0,
-			skippedCount: 0,
+			skippedCount,
 			verdicts: {},
 		} satisfies BatchIngestResponse);
 	}
@@ -130,7 +153,6 @@ export async function POST(request: Request): Promise<Response> {
 		const sellerId = await resolveSeller(undefined, undefined);
 		const seenProductIds = new Set<string>();
 		let ingestedCount = 0;
-		let skippedCount = 0;
 
 		for (const item of items) {
 			if (seenProductIds.has(item.productId)) {

@@ -15,7 +15,12 @@ import {
 import bundledExclusions from "../src/config/exclusions.json";
 import { loadExclusions, isExcludedUrl } from "../src/config/exclusionLoader";
 import { loadSelectors } from "../src/config/selectorLoader";
-import { isPageDiagnostic, type PageDiagnostic } from "../src/diagnostics";
+import {
+	isAmazonDiscoveryPage,
+	isAmazonListingPage,
+	isPageDiagnostic,
+	type PageDiagnostic,
+} from "../src/diagnostics";
 import type { BatchIngestMessage } from "../src/harvesting/messages";
 import { logger } from "../src/logger";
 
@@ -58,10 +63,10 @@ type DaamRuntimeMessage =
 	| TriggerManualFetchMessage;
 
 const DEBOUNCE_MS = 5 * 60 * 1000;
-const REQUEST_TIMEOUT_MS = 5_000;
+const REQUEST_TIMEOUT_MS = 12_000;
 const REQUEST_ATTEMPTS = 3;
 const RETRY_ALARM = "daam-ingestion-retry";
-const PENDING_INGESTION_PREFIX = "daam:pending-ingestion:";
+const PENDING_QUEUE_KEY = "daam_pending_queue";
 const MIN_ALARM_DELAY_MS = 30_000;
 const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
 const API_URL = (import.meta.env.WXT_API_URL ?? "http://localhost:3000").replace(/\/$/, "");
@@ -99,6 +104,7 @@ const intelligenceRequests = new Map<string, AbortController>();
 const activeReports = new Map<string, Promise<PageDiagnostic>>();
 let pendingFlush: Promise<void> | null = null;
 let contributionUpdates = Promise.resolve();
+let pendingQueueUpdates = Promise.resolve();
 
 function delay(milliseconds: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -196,7 +202,64 @@ async function fetchWithTimeout(endpoint: string, init?: RequestInit): Promise<R
 }
 
 function pendingKey(payload: ProductPayload): string {
-	return `${PENDING_INGESTION_PREFIX}${encodeURIComponent(payload.platform)}:${encodeURIComponent(payload.productId)}`;
+	return `${encodeURIComponent(payload.platform)}:${encodeURIComponent(payload.productId)}`;
+}
+
+function isPendingIngestion(value: unknown): value is PendingIngestion {
+	if (typeof value !== "object" || value === null || !("payload" in value)) {
+		return false;
+	}
+	const item = value as Partial<PendingIngestion>;
+	return (
+		typeof item.payload === "object" &&
+		item.payload !== null &&
+		typeof item.queuedAt === "number" &&
+		Number.isFinite(item.queuedAt) &&
+		typeof item.attempts === "number" &&
+		Number.isInteger(item.attempts) &&
+		typeof item.nextAttemptAt === "number" &&
+		Number.isFinite(item.nextAttemptAt)
+	);
+}
+
+function asPendingQueue(value: unknown): Record<string, PendingIngestion> {
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		return {};
+	}
+	return Object.fromEntries(
+		Object.entries(value).filter((entry): entry is [string, PendingIngestion] =>
+			isPendingIngestion(entry[1]),
+		),
+	);
+}
+
+async function updatePendingQueue<T>(
+	update: (queue: Record<string, PendingIngestion>) => T,
+): Promise<T> {
+	const operation = pendingQueueUpdates.then(async () => {
+		const stored = await browser.storage.local.get(PENDING_QUEUE_KEY);
+		const queue = asPendingQueue(stored[PENDING_QUEUE_KEY]);
+		const result = update(queue);
+		await browser.storage.local.set({ [PENDING_QUEUE_KEY]: queue });
+		return result;
+	});
+	pendingQueueUpdates = operation.then(
+		() => undefined,
+		() => undefined,
+	);
+	return operation;
+}
+
+async function readPendingQueue(): Promise<Record<string, PendingIngestion>> {
+	const operation = pendingQueueUpdates.then(async () => {
+		const stored = await browser.storage.local.get(PENDING_QUEUE_KEY);
+		return asPendingQueue(stored[PENDING_QUEUE_KEY]);
+	});
+	pendingQueueUpdates = operation.then(
+		() => undefined,
+		() => undefined,
+	);
+	return operation;
 }
 
 async function scheduleRetry(when: number): Promise<void> {
@@ -206,47 +269,72 @@ async function scheduleRetry(when: number): Promise<void> {
 }
 
 async function removePendingIfCurrent(key: string, item: PendingIngestion): Promise<void> {
-	const stored = await browser.storage.local.get(key);
-	const current = stored[key] as PendingIngestion | undefined;
-	if (current?.queuedAt === item.queuedAt) {
-		await browser.storage.local.remove(key);
-	}
+	await updatePendingQueue((queue) => {
+		if (queue[key]?.queuedAt === item.queuedAt) {
+			delete queue[key];
+		}
+	});
 }
 
 async function deferIngestion(key: string, item: PendingIngestion): Promise<boolean> {
-	const stored = await browser.storage.local.get(key);
-	const current = stored[key] as PendingIngestion | undefined;
-	if (current && current.queuedAt !== item.queuedAt) {
-		return current.attempts < REQUEST_ATTEMPTS;
-	}
+	const result = await updatePendingQueue((queue) => {
+		const current = queue[key];
+		if (current && current.queuedAt !== item.queuedAt) {
+			return {
+				willRetry: current.attempts < REQUEST_ATTEMPTS,
+				nextAttemptAt: current.nextAttemptAt,
+			};
+		}
 
-	const attempts = item.attempts + 1;
-	const retryDelay = Math.min(
-		30_000 * 2 ** Math.max(0, Math.min(attempts - 1, 4)),
-		MAX_RETRY_DELAY_MS,
-	);
-	const next = {
-		...item,
-		attempts,
-		nextAttemptAt:
-			attempts < REQUEST_ATTEMPTS ? Date.now() + retryDelay : Number.MAX_SAFE_INTEGER,
-	};
-	await browser.storage.local.set({ [key]: next });
-	if (attempts < REQUEST_ATTEMPTS) {
-		await scheduleRetry(next.nextAttemptAt);
+		const attempts = item.attempts + 1;
+		const retryDelay = Math.min(
+			30_000 * 2 ** Math.max(0, Math.min(attempts - 1, 4)),
+			MAX_RETRY_DELAY_MS,
+		);
+		const next = {
+			...item,
+			attempts,
+			nextAttemptAt:
+				attempts < REQUEST_ATTEMPTS ? Date.now() + retryDelay : Number.MAX_SAFE_INTEGER,
+		};
+		queue[key] = next;
+		return { willRetry: attempts < REQUEST_ATTEMPTS, nextAttemptAt: next.nextAttemptAt };
+	});
+	if (result.willRetry) {
+		await scheduleRetry(result.nextAttemptAt);
 	}
-	return attempts < REQUEST_ATTEMPTS;
+	return result.willRetry;
+}
+
+async function requestPendingIngestion(payload: ProductPayload): Promise<Response> {
+	for (let attempt = 0; attempt < 2; attempt += 1) {
+		try {
+			const response = await fetchWithTimeout(`${API_URL}/api/v1/ingest`, {
+				method: "POST",
+				headers: { "Content-Type": "application/json" },
+				body: JSON.stringify(payload),
+				keepalive: true,
+			});
+			if (attempt === 0 && isRetryableStatus(response.status)) {
+				await delay(1_500);
+				continue;
+			}
+			return response;
+		} catch (error) {
+			if (attempt === 0) {
+				await delay(1_500);
+				continue;
+			}
+			throw error;
+		}
+	}
+	throw new Error("Ingestion request retry completed without a response.");
 }
 
 async function sendPendingIngestion(key: string, item: PendingIngestion): Promise<unknown> {
 	try {
 		await setSyncStatus("pushing");
-		const response = await fetchWithTimeout(`${API_URL}/api/v1/ingest`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(item.payload),
-			keepalive: true,
-		});
+		const response = await requestPendingIngestion(item.payload);
 
 		if (!response.ok) {
 			if (isRetryableStatus(response.status)) {
@@ -318,21 +406,28 @@ function processPendingIngestion(key: string, item: PendingIngestion): Promise<u
 
 async function enqueueIngestion(payload: ProductPayload): Promise<unknown> {
 	const key = pendingKey(payload);
-	const stored = await browser.storage.local.get(key);
-	const pending = stored[key] as PendingIngestion | undefined;
 	const lastSentKey = `daam:last-sent:${payload.platform}:${payload.productId}`;
 	const lastSent = (await browser.storage.session.get(lastSentKey))[lastSentKey];
-	if (!pending && typeof lastSent === "number" && Date.now() - lastSent < DEBOUNCE_MS) {
+	const item = await updatePendingQueue((queue) => {
+		const pending = queue[key];
+		if (pending) {
+			return pending;
+		}
+		if (typeof lastSent === "number" && Date.now() - lastSent < DEBOUNCE_MS) {
+			return null;
+		}
+		const next: PendingIngestion = {
+			payload,
+			queuedAt: Date.now(),
+			attempts: 0,
+			nextAttemptAt: Date.now(),
+		};
+		queue[key] = next;
+		return next;
+	});
+	if (!item) {
 		return { success: true, skipped: true };
 	}
-
-	const item: PendingIngestion = {
-		payload,
-		queuedAt: Date.now(),
-		attempts: 0,
-		nextAttemptAt: Date.now(),
-	};
-	await browser.storage.local.set({ [key]: item });
 	await scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	return processPendingIngestion(key, item);
 }
@@ -342,22 +437,17 @@ async function flushPendingIngestions(): Promise<void> {
 		return pendingFlush;
 	}
 	const flush = (async () => {
-		const stored = await browser.storage.local.get(null);
-		const pendingEntries = Object.entries(stored).filter(([key]) =>
-			key.startsWith(PENDING_INGESTION_PREFIX),
-		);
+		const pendingEntries = Object.entries(await readPendingQueue());
 		for (const [key, value] of pendingEntries) {
-			const item = value as PendingIngestion;
-			if (item.attempts < REQUEST_ATTEMPTS && item.nextAttemptAt <= Date.now()) {
-				await processPendingIngestion(key, item);
+			if (value.attempts < REQUEST_ATTEMPTS && value.nextAttemptAt <= Date.now()) {
+				await processPendingIngestion(key, value);
 			}
 		}
 
-		const remaining = await browser.storage.local.get(null);
-		const nextRetry = Object.entries(remaining)
-			.filter(([key]) => key.startsWith(PENDING_INGESTION_PREFIX))
-			.filter(([, value]) => (value as PendingIngestion).attempts < REQUEST_ATTEMPTS)
-			.map(([, value]) => (value as PendingIngestion).nextAttemptAt)
+		const remaining = Object.values(await readPendingQueue());
+		const nextRetry = remaining
+			.filter((item) => item.attempts < REQUEST_ATTEMPTS)
+			.map((item) => item.nextAttemptAt)
 			.filter((time) => Number.isFinite(time))
 			.sort((left, right) => left - right)[0];
 		if (nextRetry === undefined) {
@@ -407,22 +497,26 @@ function classifyUrl(url: string, platform?: StorePlatform): PageDiagnostic {
 	})();
 	if (platform) {
 		const parsed = new URL(url);
-		if (
-			platform === "amazon_in" &&
-			parsed.hostname === "www.amazon.in" &&
-			/^\/s(?:\/|$)/i.test(parsed.pathname)
-		) {
+		if (platform === "amazon_in" && isAmazonDiscoveryPage(parsed)) {
 			return {
 				state: "search",
 				url,
 				hostname,
 				platform,
-				domHints: ["URL /s"],
+				domHints: ["Amazon listing URL"],
 			};
 		}
-		const isStrongProductPath = /\/(?:dp|gp\/product)(?:\/|$)/i.test(parsed.pathname);
+		const linkedAsin =
+			/^\/l(?:\/|$)/i.test(parsed.pathname)
+				? parsed.searchParams.get("asin") ?? parsed.searchParams.get("pd_rd_i")
+				: null;
+		const isStrongProductPath =
+			/\/(?:dp|gp\/product)(?:\/|$)/i.test(parsed.pathname) ||
+			Boolean(linkedAsin && /^[A-Z0-9]{10}$/i.test(linkedAsin));
 		const productId =
-			parsed.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1];
+			parsed.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1] ??
+			linkedAsin ??
+			undefined;
 		return {
 			state: isStrongProductPath ? "product_failed" : "unsure",
 			url,
@@ -530,9 +624,7 @@ async function getActiveDiagnostic(forceFetch: boolean): Promise<PageDiagnostic>
 			domHints: [],
 		};
 	}
-	const isAmazonSearchPage =
-		parsedUrl.hostname === "www.amazon.in" && /^\/s(?:\/|$)/i.test(parsedUrl.pathname);
-	if (!isAmazonSearchPage && isExcludedUrl(tab.url, bundledExclusions)) {
+	if (isExcludedUrl(tab.url, bundledExclusions)) {
 		return {
 			state: "excluded",
 			url: tab.url,
@@ -541,7 +633,7 @@ async function getActiveDiagnostic(forceFetch: boolean): Promise<PageDiagnostic>
 		};
 	}
 	const exclusions = await loadExclusions();
-	if (!isAmazonSearchPage && isExcludedUrl(tab.url, exclusions)) {
+	if (isExcludedUrl(tab.url, exclusions) && !isAmazonListingPage(parsedUrl)) {
 		return {
 			state: "excluded",
 			url: tab.url,
@@ -692,7 +784,7 @@ export default defineBackground(() => {
 					logger.dataFetchFailed();
 					return {
 						errorCode: "PRODUCT_FETCH_FAILED",
-						reason: "Could not reach the price history service within 5 seconds.",
+						reason: "Could not reach the price history service within 12 seconds.",
 					};
 				}
 				return null;
