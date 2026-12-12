@@ -16,6 +16,30 @@ import {
 import { isRateLimited } from "@/src/api/rateLimiter";
 import { logger } from "@/src/logger";
 
+const batchReplayCache = new Map<
+	string,
+	{ fingerprint: string; response: BatchIngestResponse; expiresAt: number }
+>();
+const BATCH_REPLAY_TTL_MS = 15 * 60 * 1_000;
+
+function cacheBatchReplay(
+	batchId: string,
+	fingerprint: string,
+	response: BatchIngestResponse,
+): void {
+	batchReplayCache.set(batchId, {
+		fingerprint,
+		response,
+		expiresAt: Date.now() + BATCH_REPLAY_TTL_MS,
+	});
+	if (batchReplayCache.size > 10_000) {
+		const firstKey = batchReplayCache.keys().next().value;
+		if (firstKey) {
+			batchReplayCache.delete(firstKey);
+		}
+	}
+}
+
 function isPriceValid(item: ProductIngestItem): item is ProductIngestItem & {
 	dealPrice: number;
 } {
@@ -93,10 +117,6 @@ async function ingestItem(
 }
 
 export async function POST(request: Request): Promise<Response> {
-	if (isRateLimited(request)) {
-		return isRateLimitedResponse();
-	}
-
 	let body: unknown;
 	try {
 		body = await request.json();
@@ -129,6 +149,27 @@ export async function POST(request: Request): Promise<Response> {
 	}
 
 	const platform = parsedPlatform.data;
+	const batchId = request.headers.get("x-daam-batch-id")?.trim();
+	const fingerprint = `${platform}:${JSON.stringify(body.items)}`;
+	if (batchId) {
+		let replay = batchReplayCache.get(batchId);
+		if (replay && replay.expiresAt <= Date.now()) {
+			batchReplayCache.delete(batchId);
+			replay = undefined;
+		}
+		if (replay) {
+			if (replay.fingerprint === fingerprint) {
+				return Response.json(replay.response);
+			}
+			return Response.json(
+				{ success: false, error: "Batch ID was reused for a different payload." },
+				{ status: 409 },
+			);
+		}
+	}
+	if (isRateLimited(request)) {
+		return isRateLimitedResponse();
+	}
 	const items: ProductIngestItem[] = [];
 	let skippedCount = 0;
 	for (const rawItem of body.items) {
@@ -141,11 +182,15 @@ export async function POST(request: Request): Promise<Response> {
 	}
 
 	if (items.length === 0) {
-		return Response.json({
+		const response = {
 			ingestedCount: 0,
 			skippedCount,
 			verdicts: {},
-		} satisfies BatchIngestResponse);
+		} satisfies BatchIngestResponse;
+		if (batchId) {
+			cacheBatchReplay(batchId, fingerprint, response);
+		}
+		return Response.json(response);
 	}
 
 	try {
@@ -168,11 +213,15 @@ export async function POST(request: Request): Promise<Response> {
 		}
 
 		const verdicts = await getMiniVerdicts(platform, [...seenProductIds]);
-		return Response.json({
+		const response = {
 			ingestedCount,
 			skippedCount,
 			verdicts,
-		} satisfies BatchIngestResponse);
+		} satisfies BatchIngestResponse;
+		if (batchId) {
+			cacheBatchReplay(batchId, fingerprint, response);
+		}
+		return Response.json(response);
 	} catch {
 		logger.dbConnectionFailed();
 		return Response.json(

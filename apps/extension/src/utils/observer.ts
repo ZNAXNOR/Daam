@@ -7,6 +7,9 @@ export function watchForChanges(callback: () => void): MutationObserver {
 	}
 	const observer = new MutationObserver((records) => {
 		const pageChanged = records.some((record) => {
+			if (record.type !== "childList") {
+				return false;
+			}
 			if (record.target instanceof Element && record.target.closest("[data-daam-ui]")) {
 				return false;
 			}
@@ -34,6 +37,6 @@ export function watchForChanges(callback: () => void): MutationObserver {
 		}, 800);
 	});
 
-	observer.observe(target, { childList: true, subtree: true, characterData: true });
+	observer.observe(target, { childList: true, subtree: true });
 	return observer;
 }

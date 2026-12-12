@@ -17,7 +17,12 @@
 				"/gp/help",
 				"/gp/sva",
 				"/flights",
-				"/gp/primecentral"
+				"/gp/primecentral",
+				"/gp/video",
+				"/minitv",
+				"/music",
+				"/gp/message",
+				"/sspa/"
 			]
 		}
 	}

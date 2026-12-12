@@ -153,3 +153,6 @@ vite.config.ts.timestamp-*
 stats.html
 stats-*.json
 web-ext.config.ts
+
+# Local development extraction snapshots
+.debug-snapshots/

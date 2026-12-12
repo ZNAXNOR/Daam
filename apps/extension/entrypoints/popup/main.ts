@@ -33,6 +33,7 @@ interface PopupModel {
 const USER_CONTRIBUTIONS_KEY = "daam_user_contributions";
 const SELECTORS_CACHE_KEY = "daam_selectors_cache";
 const EXCLUSIONS_CACHE_KEY = "daam_exclusions_cache";
+const SELECTOR_DEBUG_KEY = "daam_selector_debug_enabled";
 
 interface ReportAction {
 	label: string;
@@ -49,9 +50,10 @@ if (!app) {
 
 const model = van.state<PopupModel>({ diagnostic: null });
 const loading = van.state(true);
+const selectorDebugEnabled = van.state(false);
 const localContributions = van.state(0);
 const globalStats = van.state<StatsResponse | null>(null);
-const { main, header, div, span, button, footer, section } = van.tags;
+const { main, header, div, span, button, footer, section, label, input } = van.tags;
 
 function icon(node: IconNode, className = ""): SVGElement {
 	const svg = createElement(node, {
@@ -125,7 +127,8 @@ function makeManualIssueUrl(diagnostic: PageDiagnostic): string {
 		title = `Confirm product page: ${diagnostic.hostname}`;
 		body = `Please confirm whether this URL is a product page.\n\nPage: ${page}`;
 	} else {
-		title = `Extractor issue: ${diagnostic.platform ?? "store"} ${diagnostic.asin ?? ""}`.trim();
+		title =
+			`Extractor issue: ${diagnostic.platform ?? "store"} ${diagnostic.asin ?? ""}`.trim();
 		body = `Please investigate the product price or missing coupon data.\n\nPage: ${page}\nProduct ID: ${diagnostic.asin ?? "unknown"}`;
 	}
 	issue.searchParams.set("title", title);
@@ -158,8 +161,7 @@ const reportAction = van.derive((): ReportAction => {
 	}
 	if (diagnostic.state === "product_failed") {
 		if (
-			(diagnostic.issue?.status === "created" ||
-				diagnostic.issue?.status === "existing") &&
+			(diagnostic.issue?.status === "created" || diagnostic.issue?.status === "existing") &&
 			diagnostic.issue.issueUrl
 		) {
 			return {
@@ -268,10 +270,7 @@ const statusClass = van.derive(() => {
 	) {
 		return "status-line is-warning";
 	}
-	if (
-		model.val.diagnostic?.state === "product_ok" ||
-		model.val.diagnostic?.state === "search"
-	) {
+	if (model.val.diagnostic?.state === "product_ok" || model.val.diagnostic?.state === "search") {
 		return "status-line is-success";
 	}
 	return "status-line";
@@ -283,15 +282,15 @@ const fetchDisabled = van.derive(() => {
 });
 
 const reportClass = van.derive(() =>
-	reportAction.val.hidden ? "action-button report-button is-hidden" : "action-button report-button",
+	reportAction.val.hidden
+		? "action-button report-button is-hidden"
+		: "action-button report-button",
 );
 
 const contributionLabel = van.derive(() => {
 	const localCount = localContributions.val.toLocaleString();
 	const stats = globalStats.val;
-	return `${localCount} by you${
-		stats ? ` · ${stats.totalProducts.toLocaleString()} total` : ""
-	}`;
+	return `${localCount} by you${stats ? ` · ${stats.totalProducts.toLocaleString()} total` : ""}`;
 });
 
 function isStatsResponse(value: unknown): value is StatsResponse {
@@ -349,8 +348,7 @@ const fetchButton = button(
 	{
 		class: "action-button fetch-button",
 		disabled: fetchDisabled,
-		onclick: (event: MouseEvent) =>
-			void inspectActiveTab(true, event.shiftKey),
+		onclick: (event: MouseEvent) => void inspectActiveTab(true, event.shiftKey),
 	},
 	() => icon(RefreshCw, loading.val ? "spin" : ""),
 	"Fetch Page",
@@ -383,20 +381,42 @@ const featureButton = button(
 	span({ class: "action-label" }, "Request Feature"),
 );
 
+const selectorDebugControl = import.meta.env.DEV
+	? label(
+			{ class: "selector-debug-control" },
+			input({
+				type: "checkbox",
+				checked: selectorDebugEnabled,
+				onchange: (event: Event) => {
+					const checked = (event.currentTarget as HTMLInputElement).checked;
+					selectorDebugEnabled.val = checked;
+					void browser.storage.local.set({ [SELECTOR_DEBUG_KEY]: checked });
+				},
+			}),
+			span("Show selector outlines"),
+		)
+	: null;
+
 van.add(
 	app,
 	main(
-		{ class: "popup" },
+		{ class: import.meta.env.DEV ? "popup is-dev" : "popup" },
 		header({ class: "wordmark" }, "Daam"),
 		div(
 			{ class: statusClass },
 			() => icon(stateIcon(model.val.diagnostic?.state ?? null)),
 			span(() => stateLabel(model.val.diagnostic)),
 		),
-		section({ class: "actions" }, fetchButton, div({ class: "secondary-actions" }, reportButton, featureButton)),
-		div({ class: "contribution-counter", title: contributionLabel }, () =>
-			contributionLabel.val,
+		section(
+			{ class: "actions" },
+			fetchButton,
+			div({ class: "secondary-actions" }, reportButton, featureButton),
 		),
+		div(
+			{ class: "contribution-counter", title: contributionLabel },
+			() => contributionLabel.val,
+		),
+		selectorDebugControl,
 		footer(
 			{ class: "sync-footer", "aria-live": "polite", title: footerMessage },
 			() => icon(footerIcon.val, model.val.syncStatus?.stage === "pushing" ? "spin" : ""),
@@ -404,6 +424,18 @@ van.add(
 		),
 	),
 );
+
+async function loadSelectorDebugSetting(): Promise<void> {
+	if (!import.meta.env.DEV) {
+		return;
+	}
+	try {
+		const stored = await browser.storage.local.get(SELECTOR_DEBUG_KEY);
+		selectorDebugEnabled.val = stored[SELECTOR_DEBUG_KEY] === true;
+	} catch {
+		selectorDebugEnabled.val = false;
+	}
+}
 
 async function loadSyncStatus(): Promise<void> {
 	try {
@@ -468,11 +500,7 @@ browser.storage.onChanged.addListener((changes, areaName) => {
 		const value = changes[USER_CONTRIBUTIONS_KEY].newValue;
 		if (value === undefined) {
 			localContributions.val = 0;
-		} else if (
-			typeof value === "number" &&
-			Number.isSafeInteger(value) &&
-			value >= 0
-		) {
+		} else if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
 			localContributions.val = value;
 		} else {
 			model.val = { ...model.val, error: "Contribution count is invalid" };
@@ -481,6 +509,7 @@ browser.storage.onChanged.addListener((changes, areaName) => {
 });
 
 void Promise.all([
+	loadSelectorDebugSetting(),
 	loadSyncStatus(),
 	loadLocalContributions(),
 	loadGlobalStats(),

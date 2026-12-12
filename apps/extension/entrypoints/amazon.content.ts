@@ -21,19 +21,34 @@ const PRIMARY_ANCHOR = "#corePriceDisplay_desktop_feature_div";
 const FALLBACK_ANCHORS = ["#corePrice_feature_div", "#apex_desktop", "#title"];
 const ANCHOR_TIMEOUT_MS = 4_000;
 const INTELLIGENCE_CACHE_TTL_MS = 15 * 60 * 1000;
+const SELECTOR_DEBUG_KEY = "daam_selector_debug_enabled";
+
+async function configureSelectorDebug(harvester: BatchHarvester): Promise<void> {
+	if (!import.meta.env.DEV) {
+		return;
+	}
+	try {
+		const stored = await browser.storage.local.get(SELECTOR_DEBUG_KEY);
+		harvester.setSelectorDebugEnabled(stored[SELECTOR_DEBUG_KEY] === true);
+	} catch {
+		harvester.setSelectorDebugEnabled(false);
+	}
+	browser.storage.onChanged.addListener((changes, areaName) => {
+		if (areaName !== "local" || !changes[SELECTOR_DEBUG_KEY]) {
+			return;
+		}
+		harvester.setSelectorDebugEnabled(changes[SELECTOR_DEBUG_KEY].newValue === true);
+	});
+}
 
 function getUrlAsin(url: string): string | null {
 	const parsed = new URL(url);
-	const pathAsin =
-		parsed.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1];
-	const linkedAsin =
-		/^\/l(?:\/|$)/i.test(parsed.pathname)
-			? parsed.searchParams.get("asin") ?? parsed.searchParams.get("pd_rd_i")
-			: null;
-	const productId = pathAsin ?? linkedAsin;
-	return productId && /^[A-Z0-9]{10}$/i.test(productId)
-		? productId.toUpperCase()
+	const pathAsin = parsed.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1];
+	const linkedAsin = /^\/l(?:\/|$)/i.test(parsed.pathname)
+		? (parsed.searchParams.get("asin") ?? parsed.searchParams.get("pd_rd_i"))
 		: null;
+	const productId = pathAsin ?? linkedAsin;
+	return productId && /^[A-Z0-9]{10}$/i.test(productId) ? productId.toUpperCase() : null;
 }
 
 async function readCachedIntelligence(
@@ -58,10 +73,7 @@ async function readCachedIntelligence(
 	return null;
 }
 
-function cacheIntelligence(
-	productId: string,
-	data: ProductIntelligenceResponse,
-): void {
+function cacheIntelligence(productId: string, data: ProductIntelligenceResponse): void {
 	void browser.storage.session
 		.set({
 			[`daam:intel:amazon_in:${productId}`]: {
@@ -95,15 +107,45 @@ export default defineContentScript({
 		if (isExcludedUrl(initialPageUrl, bundledExclusions)) {
 			return;
 		}
+		let exclusions: typeof bundledExclusions = bundledExclusions;
+		let devSnapshotModule: typeof import("../src/utils/devSnapshot") | null = null;
+		const createSnapshotTracker = (
+			amazonSelectors: Awaited<ReturnType<typeof loadSelectors>>["amazon_in"],
+		) => {
+			if (import.meta.env.DEV && devSnapshotModule) {
+				return new devSnapshotModule.DevSnapshotTracker(amazonSelectors, (url) =>
+					isExcludedUrl(url, exclusions),
+				);
+			}
+			return null;
+		};
+		const createDevHarvesterHooks = (
+			snapshotTracker: ReturnType<typeof createSnapshotTracker>,
+		) =>
+			import.meta.env.DEV && snapshotTracker
+				? {
+						onDevCardProcessed: (
+							card: Element,
+							item: import("@daam/contracts").ProductIngestItem | null,
+							source: "search" | "carousel",
+						) => snapshotTracker.recordCard(card, item, source),
+						onDevCardError: (
+							card: Element,
+							source: "search" | "carousel",
+							error: unknown,
+						) => snapshotTracker.recordCardError(card, source, error),
+						onDevExtractionCycleComplete: () => snapshotTracker.completeCardCycle(),
+					}
+				: {};
 		const parsedInitialUrl = new URL(initialPageUrl);
+		const isBestsellerPage = /^\/gp\/bestsellers(?:\/|$)/i.test(parsedInitialUrl.pathname);
 		const initialUrlAsin = getUrlAsin(initialPageUrl);
 		const isPdpUrl = /\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i.test(
 			parsedInitialUrl.pathname,
 		);
-		const isLinkedPdp = /^\/l(?:\/|$)/i.test(parsedInitialUrl.pathname) && initialUrlAsin !== null;
-		const hasPdpDomSignal = Boolean(
-			document.querySelector("#dp-container, input#ASIN"),
-		);
+		const isLinkedPdp =
+			/^\/l(?:\/|$)/i.test(parsedInitialUrl.pathname) && initialUrlAsin !== null;
+		const hasPdpDomSignal = Boolean(document.querySelector("#dp-container, input#ASIN"));
 		const isPdpPage =
 			isPdpUrl ||
 			isLinkedPdp ||
@@ -111,12 +153,27 @@ export default defineContentScript({
 				(!isAmazonListingPage(parsedInitialUrl) ||
 					/^\/l(?:\/|$)/i.test(parsedInitialUrl.pathname)));
 		if (!isPdpPage) {
+			if (import.meta.env.DEV) {
+				exclusions = await loadExclusions();
+				if (isExcludedUrl(location.href, exclusions)) {
+					return;
+				}
+				devSnapshotModule = await import("../src/utils/devSnapshot");
+			}
 			const selectors = (await loadSelectors()).amazon_in;
+			const snapshotTracker = createSnapshotTracker(selectors);
+			if (import.meta.env.DEV && snapshotTracker && devSnapshotModule) {
+				devSnapshotModule.registerManualCaptureHotkey(snapshotTracker);
+			}
 			const harvester = new BatchHarvester({
 				pageType: "listing",
 				searchSelectors: selectors.search,
+				carouselSelectors: isBestsellerPage ? selectors.carousel : undefined,
+				...createDevHarvesterHooks(snapshotTracker),
 			});
 			harvester.start();
+			void configureSelectorDebug(harvester);
+			window.addEventListener("pagehide", () => harvester.teardown(), { once: true });
 			const makeSearchDiagnostic = (): PageDiagnostic => ({
 				state: "search",
 				url: location.href,
@@ -154,7 +211,6 @@ export default defineContentScript({
 			};
 			window.addEventListener("popstate", handleSearchNavigation);
 			window.addEventListener("hashchange", handleSearchNavigation);
-			window.setInterval(handleSearchNavigation, 750);
 			browser.runtime.onMessage.addListener((message: unknown) => {
 				if (!isRecord(message) || typeof message.type !== "string") {
 					return;
@@ -187,11 +243,18 @@ export default defineContentScript({
 						.catch(() => null)
 				: null;
 		const selectorsPromise = loadSelectors();
-		const exclusions = await loadExclusions();
+		exclusions = await loadExclusions();
 		if (isExcludedUrl(location.href, exclusions)) {
 			return;
 		}
+		if (import.meta.env.DEV) {
+			devSnapshotModule = await import("../src/utils/devSnapshot");
+		}
 		const selectors = (await selectorsPromise).amazon_in;
+		const snapshotTracker = createSnapshotTracker(selectors);
+		if (import.meta.env.DEV && snapshotTracker && devSnapshotModule) {
+			devSnapshotModule.registerManualCaptureHotkey(snapshotTracker);
+		}
 
 		const initialMainProductId =
 			initialUrlAsin ??
@@ -201,8 +264,11 @@ export default defineContentScript({
 			pageType: "pdp",
 			carouselSelectors: selectors.carousel,
 			mainProductId: initialMainProductId,
+			...createDevHarvesterHooks(snapshotTracker),
 		});
 		carouselHarvester.start();
+		void configureSelectorDebug(carouselHarvester);
+		window.addEventListener("pagehide", () => carouselHarvester.teardown(), { once: true });
 
 		let chip: Chip | null = null;
 		let chipHost: HTMLElement | null = null;
@@ -242,10 +308,7 @@ export default defineContentScript({
 					resolve(shouldRetry);
 				};
 				finishHydrationRetry = finish;
-				hydrationRetryTimer = setTimeout(
-					() => finish(location.href === url),
-					1_500,
-				);
+				hydrationRetryTimer = setTimeout(() => finish(location.href === url), 1_500);
 				hydrationRetryPoll = setInterval(() => {
 					if (location.href !== url) {
 						finish(false);
@@ -264,6 +327,20 @@ export default defineContentScript({
 			errorCode: "UNKNOWN",
 			selectorVersion: SELECTOR_VERSION,
 		});
+		const inspectPage = async () => {
+			try {
+				const inspection = await inspectAmazonPage(selectors);
+				if (import.meta.env.DEV && snapshotTracker) {
+					snapshotTracker.recordPdpResult(inspection);
+				}
+				return inspection;
+			} catch (error) {
+				if (import.meta.env.DEV && snapshotTracker) {
+					snapshotTracker.recordPdpError(error);
+				}
+				throw error;
+			}
+		};
 		const setState = (state: ChipState) => {
 			currentState = state;
 			chip?.setState(state);
@@ -341,7 +418,7 @@ export default defineContentScript({
 					domHints: [],
 				};
 			}
-			const inspection = await inspectAmazonPage(selectors);
+			const inspection = await inspectPage();
 			if (inspection.status === "ready") {
 				return {
 					state: "product_ok",
@@ -353,22 +430,19 @@ export default defineContentScript({
 				};
 			}
 
-			const domHints = [
-				"#dp-container",
-				"input#ASIN",
-				"URL /dp/",
-				"URL /gp/product/",
-			].filter((hint) => {
-				switch (hint) {
-					case "#dp-container":
-					case "input#ASIN":
-						return Boolean(document.querySelector(hint));
-					case "URL /dp/":
-						return /\/dp(?:\/|$)/i.test(location.pathname);
-					default:
-						return /\/gp\/product(?:\/|$)/i.test(location.pathname);
-				}
-			});
+			const domHints = ["#dp-container", "input#ASIN", "URL /dp/", "URL /gp/product/"].filter(
+				(hint) => {
+					switch (hint) {
+						case "#dp-container":
+						case "input#ASIN":
+							return Boolean(document.querySelector(hint));
+						case "URL /dp/":
+							return /\/dp(?:\/|$)/i.test(location.pathname);
+						default:
+							return /\/gp\/product(?:\/|$)/i.test(location.pathname);
+					}
+				},
+			);
 			const productSignal = domHints.length > 0;
 			return {
 				state: productSignal ? "product_failed" : "unsure",
@@ -456,7 +530,7 @@ export default defineContentScript({
 			if (hydrationRetryAttemptedUrl !== pageUrl) {
 				hydrationRetryAttemptedUrl = null;
 			}
-			const inspectionPromise = inspectAmazonPage(selectors);
+			const inspectionPromise = inspectPage();
 			let inspection = await inspectionPromise;
 			if (location.href !== pageUrl) {
 				return;
@@ -473,7 +547,7 @@ export default defineContentScript({
 					if (!(await waitForHydrationRetry(pageUrl))) {
 						return;
 					}
-					inspection = await inspectAmazonPage(selectors);
+					inspection = await inspectPage();
 					if (location.href !== pageUrl) {
 						return;
 					}
@@ -494,9 +568,7 @@ export default defineContentScript({
 			}
 
 			const useInitialRequest =
-				Boolean(initialRequestId) &&
-				urlAsin === initialUrlAsin &&
-				!initialRequestClaimed;
+				Boolean(initialRequestId) && urlAsin === initialUrlAsin && !initialRequestClaimed;
 			const requestId = useInitialRequest
 				? initialRequestId!
 				: `${crypto.randomUUID()}-${++requestSequence}`;
@@ -509,11 +581,15 @@ export default defineContentScript({
 
 			const productId =
 				urlAsin ??
-				(inspection.status === "ready" ? inspection.payload.productId : inspection.productId);
+				(inspection.status === "ready"
+					? inspection.payload.productId
+					: inspection.productId);
 			const cachedPromise =
-				productId === initialUrlAsin ? earlyCachedPromise : productId
-					? readCachedIntelligence(productId)
-					: Promise.resolve(null);
+				productId === initialUrlAsin
+					? earlyCachedPromise
+					: productId
+						? readCachedIntelligence(productId)
+						: Promise.resolve(null);
 			const intelligencePromise: Promise<unknown> | null = useInitialRequest
 				? initialIntelligencePromise
 				: productId
@@ -690,7 +766,7 @@ export default defineContentScript({
 			currentState ?? { status: "loading", context: makeContext(initialUrlAsin) },
 			() => retryCurrent(),
 		);
-		watchForChanges(() => {
+		const pageObserver = watchForChanges(() => {
 			if (chipHost && !chipHost.isConnected) {
 				void waitForAnchor().then((nextAnchor) => {
 					if (!nextAnchor || !chipHost) {
@@ -717,7 +793,11 @@ export default defineContentScript({
 		};
 		window.addEventListener("popstate", handleNavigation);
 		window.addEventListener("hashchange", handleNavigation);
-		window.addEventListener("pagehide", cancelHydrationRetry);
+		window.addEventListener("pagehide", () => {
+			cancelHydrationRetry();
+			pageObserver.disconnect();
+			carouselHarvester.teardown();
+		});
 		window.addEventListener("pageshow", (event: PageTransitionEvent) => {
 			if (event.persisted) {
 				void runExtraction(true);
@@ -747,15 +827,12 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function isAmazonListingUrl(url: string): boolean {
 	try {
 		const parsed = new URL(url);
-		const hasPdpDomSignal = Boolean(
-			document.querySelector("#dp-container, input#ASIN"),
-		);
+		const hasPdpDomSignal = Boolean(document.querySelector("#dp-container, input#ASIN"));
 		return (
 			isAmazonDiscoveryPage(parsed) &&
 			!(
 				hasPdpDomSignal &&
-				(!isAmazonListingPage(parsed) ||
-					/^\/l(?:\/|$)/i.test(parsed.pathname))
+				(!isAmazonListingPage(parsed) || /^\/l(?:\/|$)/i.test(parsed.pathname))
 			)
 		);
 	} catch {

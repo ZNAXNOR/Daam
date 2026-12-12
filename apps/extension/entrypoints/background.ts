@@ -3,6 +3,7 @@ import type {
 	ExtractorReportRequest,
 	ProductIntelligenceResponse,
 	ProductPayload,
+	ProductIngestItem,
 	StatsResponse,
 	StorePlatform,
 } from "@daam/contracts";
@@ -64,9 +65,12 @@ type DaamRuntimeMessage =
 
 const DEBOUNCE_MS = 5 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 12_000;
+const BATCH_REQUEST_TIMEOUT_MS = 30_000;
 const REQUEST_ATTEMPTS = 3;
 const RETRY_ALARM = "daam-ingestion-retry";
 const PENDING_QUEUE_KEY = "daam_pending_queue";
+const PENDING_BATCH_QUEUE_KEY = "daam_pending_batches";
+const BATCH_REQUEST_ATTEMPTS = 5;
 const MIN_ALARM_DELAY_MS = 30_000;
 const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
 const API_URL = (import.meta.env.WXT_API_URL ?? "http://localhost:3000").replace(/\/$/, "");
@@ -99,12 +103,23 @@ interface PendingIngestion {
 	nextAttemptAt: number;
 }
 
+interface PendingBatch {
+	batchId: string;
+	platform: StorePlatform;
+	items: ProductIngestItem[];
+	source: "pdp" | "search" | "carousel";
+	queuedAt: number;
+	attempts: number;
+	nextAttemptAt: number;
+}
+
 const inFlightIngestions = new Map<string, Promise<unknown>>();
 const intelligenceRequests = new Map<string, AbortController>();
 const activeReports = new Map<string, Promise<PageDiagnostic>>();
 let pendingFlush: Promise<void> | null = null;
 let contributionUpdates = Promise.resolve();
 let pendingQueueUpdates = Promise.resolve();
+let pendingBatchQueueUpdates = Promise.resolve();
 
 function delay(milliseconds: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -173,7 +188,11 @@ async function fetchGlobalStats(): Promise<StatsResponse | null> {
 	}
 }
 
-async function fetchWithTimeout(endpoint: string, init?: RequestInit): Promise<Response> {
+async function fetchWithTimeout(
+	endpoint: string,
+	init?: RequestInit,
+	timeoutMs = REQUEST_TIMEOUT_MS,
+): Promise<Response> {
 	const controller = new AbortController();
 	const parentSignal = init?.signal;
 	const abortFromParent = () => controller.abort();
@@ -182,7 +201,7 @@ async function fetchWithTimeout(endpoint: string, init?: RequestInit): Promise<R
 	} else {
 		parentSignal?.addEventListener("abort", abortFromParent, { once: true });
 	}
-	const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+	const timeout = setTimeout(() => controller.abort(), timeoutMs);
 	try {
 		const response = await fetch(endpoint, {
 			...init,
@@ -260,6 +279,57 @@ async function readPendingQueue(): Promise<Record<string, PendingIngestion>> {
 		() => undefined,
 	);
 	return operation;
+}
+
+function isPendingBatch(value: unknown): value is PendingBatch {
+	if (typeof value !== "object" || value === null) {
+		return false;
+	}
+	const batch = value as Partial<PendingBatch>;
+	return (
+		typeof batch.batchId === "string" &&
+		typeof batch.platform === "string" &&
+		Array.isArray(batch.items) &&
+		batch.items.length > 0 &&
+		batch.items.length <= 20 &&
+		(batch.source === "pdp" || batch.source === "search" || batch.source === "carousel") &&
+		typeof batch.queuedAt === "number" &&
+		Number.isFinite(batch.queuedAt) &&
+		typeof batch.attempts === "number" &&
+		Number.isInteger(batch.attempts) &&
+		typeof batch.nextAttemptAt === "number" &&
+		Number.isFinite(batch.nextAttemptAt)
+	);
+}
+
+async function updatePendingBatchQueue<T>(
+	update: (queue: Record<string, PendingBatch>) => T,
+): Promise<T> {
+	const operation = pendingBatchQueueUpdates.then(async () => {
+		const stored = await browser.storage.local.get(PENDING_BATCH_QUEUE_KEY);
+		const rawQueue = stored[PENDING_BATCH_QUEUE_KEY];
+		const queue =
+			typeof rawQueue === "object" && rawQueue !== null && !Array.isArray(rawQueue)
+				? Object.fromEntries(
+						Object.entries(rawQueue).filter((entry): entry is [string, PendingBatch] =>
+							isPendingBatch(entry[1]),
+						),
+					)
+				: {};
+		const result = update(queue);
+		await browser.storage.local.set({ [PENDING_BATCH_QUEUE_KEY]: queue });
+		return result;
+	});
+	pendingBatchQueueUpdates = operation.then(
+		() => undefined,
+		() => undefined,
+	);
+	return operation;
+}
+
+function batchBackoff(attempt: number): number {
+	const base = Math.min(30_000 * 2 ** Math.max(0, attempt), MAX_RETRY_DELAY_MS);
+	return Math.min(MAX_RETRY_DELAY_MS, Math.floor(Math.random() * base));
 }
 
 async function scheduleRetry(when: number): Promise<void> {
@@ -506,10 +576,9 @@ function classifyUrl(url: string, platform?: StorePlatform): PageDiagnostic {
 				domHints: ["Amazon listing URL"],
 			};
 		}
-		const linkedAsin =
-			/^\/l(?:\/|$)/i.test(parsed.pathname)
-				? parsed.searchParams.get("asin") ?? parsed.searchParams.get("pd_rd_i")
-				: null;
+		const linkedAsin = /^\/l(?:\/|$)/i.test(parsed.pathname)
+			? (parsed.searchParams.get("asin") ?? parsed.searchParams.get("pd_rd_i"))
+			: null;
 		const isStrongProductPath =
 			/\/(?:dp|gp\/product)(?:\/|$)/i.test(parsed.pathname) ||
 			Boolean(linkedAsin && /^[A-Z0-9]{10}$/i.test(linkedAsin));
@@ -523,7 +592,9 @@ function classifyUrl(url: string, platform?: StorePlatform): PageDiagnostic {
 			hostname,
 			platform,
 			asin: productId,
-			failureReason: isStrongProductPath ? "A current price could not be read from this page." : undefined,
+			failureReason: isStrongProductPath
+				? "A current price could not be read from this page."
+				: undefined,
 			domHints: isStrongProductPath ? ["URL product path"] : [],
 		};
 	}
@@ -661,6 +732,65 @@ async function getActiveDiagnostic(forceFetch: boolean): Promise<PageDiagnostic>
 	return reportFailedProduct(tab.id, fallback);
 }
 
+async function readPendingBatches(): Promise<Record<string, PendingBatch>> {
+	const operation = pendingBatchQueueUpdates.then(async () => {
+		const stored = await browser.storage.local.get(PENDING_BATCH_QUEUE_KEY);
+		const rawQueue = stored[PENDING_BATCH_QUEUE_KEY];
+		if (typeof rawQueue !== "object" || rawQueue === null || Array.isArray(rawQueue)) {
+			return {};
+		}
+		return Object.fromEntries(
+			Object.entries(rawQueue).filter((entry): entry is [string, PendingBatch] =>
+				isPendingBatch(entry[1]),
+			),
+		);
+	});
+	pendingBatchQueueUpdates = operation.then(
+		() => undefined,
+		() => undefined,
+	);
+	return operation;
+}
+
+async function removePendingBatch(batchId: string): Promise<void> {
+	await updatePendingBatchQueue((queue) => {
+		delete queue[batchId];
+	});
+}
+
+async function deferPendingBatch(batch: PendingBatch, retryDelay?: number): Promise<boolean> {
+	return updatePendingBatchQueue((queue) => {
+		const current = queue[batch.batchId];
+		if (!current) {
+			return false;
+		}
+		const attempts = current.attempts + 1;
+		if (attempts >= BATCH_REQUEST_ATTEMPTS) {
+			return false;
+		}
+		const delay = retryDelay ?? batchBackoff(attempts);
+		current.attempts = attempts;
+		current.nextAttemptAt = Date.now() + Math.max(MIN_ALARM_DELAY_MS, delay);
+		queue[batch.batchId] = current;
+		return true;
+	});
+}
+
+function retryAfterDelay(response: Response): number | null {
+	const value = response.headers.get("retry-after");
+	if (!value) {
+		return null;
+	}
+	const seconds = Number(value);
+	if (Number.isFinite(seconds) && seconds >= 0) {
+		return Math.min(MAX_RETRY_DELAY_MS, seconds * 1_000);
+	}
+	const date = Date.parse(value);
+	return Number.isFinite(date)
+		? Math.min(MAX_RETRY_DELAY_MS, Math.max(MIN_ALARM_DELAY_MS, date - Date.now()))
+		: null;
+}
+
 async function sendBatchIngestion(message: BatchIngestMessage): Promise<unknown> {
 	const parsedRequest = BatchIngestRequestSchema.safeParse({
 		platform: message.platform,
@@ -670,22 +800,72 @@ async function sendBatchIngestion(message: BatchIngestMessage): Promise<unknown>
 		return { errorCode: "BATCH_INGEST_INVALID", verdicts: {} };
 	}
 
-	const source = parsedRequest.data.items[0]?.source ?? "pdp";
+	const source: PendingBatch["source"] =
+		parsedRequest.data.items[0]?.source === "search"
+			? "search"
+			: parsedRequest.data.items[0]?.source === "carousel"
+				? "carousel"
+				: "pdp";
 	const sourceLabel = source === "search" ? "search" : source === "carousel" ? "carousel" : "PDP";
+	const batchId = message.batchId ?? crypto.randomUUID();
+	const queuedAt = Date.now();
+	await updatePendingBatchQueue((queue) => {
+		queue[batchId] ??= {
+			batchId,
+			platform: message.platform,
+			items: parsedRequest.data.items,
+			source,
+			queuedAt,
+			attempts: 0,
+			nextAttemptAt: queuedAt,
+		};
+	});
 	try {
 		await setSyncStatus(
 			"pushing",
 			`Indexing ${parsedRequest.data.items.length} items from ${sourceLabel}`,
 		);
-		const response = await fetchWithTimeout(`${API_URL}/api/v1/ingest/batch`, {
-			method: "POST",
-			headers: { "Content-Type": "application/json" },
-			body: JSON.stringify(parsedRequest.data),
-			keepalive: true,
-		});
+		const response = await fetchWithTimeout(
+			`${API_URL}/api/v1/ingest/batch`,
+			{
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					"X-Daam-Batch-Id": batchId,
+				},
+				body: JSON.stringify(parsedRequest.data),
+				keepalive: true,
+			},
+			BATCH_REQUEST_TIMEOUT_MS,
+		);
 		if (!response.ok) {
 			logger.dataSendFailed();
-			await setSyncStatus("error", `Batch sync error (${response.status})`);
+			const batch = (await readPendingBatches())[batchId];
+			if (
+				response.status === 400 ||
+				response.status === 413 ||
+				response.status === 422 ||
+				response.status === 415
+			) {
+				await removePendingBatch(batchId);
+				await setSyncStatus("error", `Batch rejected (${response.status})`);
+				return { errorCode: "BATCH_INGEST_REJECTED", verdicts: {} };
+			}
+			if (batch) {
+				const retryDelay = retryAfterDelay(response);
+				const willRetry = await deferPendingBatch(batch, retryDelay ?? undefined);
+				if (willRetry) {
+					await scheduleRetry(
+						Date.now() + (retryDelay ?? batchBackoff(batch.attempts + 1)),
+					);
+				}
+			}
+			await setSyncStatus(
+				"error",
+				response.status === 429
+					? "Rate limited; retrying"
+					: `Batch sync error (${response.status})`,
+			);
 			return { errorCode: "BATCH_INGEST_REJECTED", verdicts: {} };
 		}
 
@@ -696,6 +876,7 @@ async function sendBatchIngestion(message: BatchIngestMessage): Promise<unknown>
 			return { errorCode: "BATCH_INGEST_INVALID_RESPONSE", verdicts: {} };
 		}
 
+		await removePendingBatch(batchId);
 		await setSyncStatus(
 			"pushed",
 			`Indexed ${result.data.ingestedCount} items from ${sourceLabel}`,
@@ -708,26 +889,58 @@ async function sendBatchIngestion(message: BatchIngestMessage): Promise<unknown>
 			}
 		}
 		return result.data satisfies BatchIngestResponse;
-	} catch {
+	} catch (error) {
+		if (import.meta.env.DEV) {
+			console.warn("[Daam] Batch ingestion request failed.", error);
+		}
 		logger.dataSendFailed();
-		await setSyncStatus("error", "Batch sync failed");
+		const batch = (await readPendingBatches())[batchId];
+		if (batch) {
+			const willRetry = await deferPendingBatch(batch);
+			if (willRetry) {
+				await scheduleRetry(Date.now() + batchBackoff(batch.attempts + 1));
+			}
+		}
+		const message =
+			error instanceof Error && error.name === "AbortError"
+				? "Batch sync timed out; retrying"
+				: "Batch sync failed; retrying";
+		await setSyncStatus("error", message);
 		return { errorCode: "BATCH_INGEST_FAILED", verdicts: {} };
 	}
+}
+
+async function flushPendingBatchQueue(): Promise<void> {
+	const batches = await readPendingBatches();
+	const due = Object.values(batches)
+		.filter(
+			(batch) => batch.attempts < BATCH_REQUEST_ATTEMPTS && batch.nextAttemptAt <= Date.now(),
+		)
+		.sort((left, right) => left.nextAttemptAt - right.nextAttemptAt)[0];
+	if (!due) {
+		return;
+	}
+	await sendBatchIngestion({
+		type: "INGEST_BATCH",
+		batchId: due.batchId,
+		platform: due.platform,
+		items: due.items,
+	});
 }
 
 export default defineBackground(() => {
 	browser.alarms.onAlarm.addListener((alarm) => {
 		if (alarm.name === RETRY_ALARM) {
 			void flushPendingIngestions();
+			void flushPendingBatchQueue();
 		}
 	});
 	browser.runtime.onStartup.addListener(() => {
-		void flushPendingIngestions();
+		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	});
 	browser.runtime.onInstalled.addListener(() => {
-		void flushPendingIngestions();
+		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	});
-	void flushPendingIngestions();
 
 	browser.runtime.onMessage.addListener(async (message: DaamRuntimeMessage) => {
 		if (message.type === "INGEST_BATCH") {

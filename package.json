@@ -6,6 +6,8 @@
 	"packageManager": "pnpm@10.12.1",
 	"scripts": {
 		"compile": "pnpm --recursive --if-present compile",
+		"audit:selectors": "pnpm tsx scripts/audit-selectors.ts",
+		"dev:snapshots": "pnpm tsx scripts/snapshot-server.ts",
 		"build": "pnpm --filter @daam/extension build && pnpm --filter @daam/web build",
 		"dev": "pnpm --parallel --filter @daam/extension --filter @daam/web dev",
 		"dev:firefox": "pnpm --filter @daam/extension dev:firefox",
@@ -15,5 +17,10 @@
 		"db:seed": "pnpm --filter @daam/web db:seed",
 		"zip": "pnpm --filter @daam/extension zip",
 		"zip:firefox": "pnpm --filter @daam/extension zip:firefox"
+	},
+	"devDependencies": {
+		"@types/node": "^26.6.6",
+		"playwright": "^1.51.1",
+		"tsx": "^4.20.6"
 	}
 }
