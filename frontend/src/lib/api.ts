@@ -8,6 +8,8 @@
  * on `origin/Dev/website` under `/api/v1/*`) and replace mock returns below with live `fetch()` calls.
  */
 
+import type { UserClassification } from './config';
+
 export type ShoppingCategory =
   | 'All Shopping'
   | 'Quick Commerce'
@@ -37,8 +39,18 @@ export interface RetailerConfig {
   group: RetailerGroup;
   deliveryCharge: number;
   searchUrl: string;
+  /** Typical default ETA when a product offer does not override it. */
+  defaultEta: string;
+  /** Typical freshness label when a product offer does not override it. */
+  defaultLastUpdated: string;
   /** Optional backend platform identifier (e.g. 'amazon_in', 'flipkart') for API mapping. */
   platformId?: string;
+}
+
+export interface ProductOfferMeta {
+  deliveryEta: string;
+  inStock: boolean;
+  lastUpdated: string;
 }
 
 export interface Product {
@@ -57,11 +69,13 @@ export interface Product {
   svgId: ProductSvgId;
   /** Map of retailer display key -> observed selling price in INR. */
   storePriceMap: Record<string, number>;
+  /** Optional per-retailer real-world availability, ETA, and freshness overrides. */
+  offerMetaMap?: Record<string, Partial<ProductOfferMeta>>;
   /** Optional canonical platform product ID (ASIN/FSN/SKU) once wired to live API. */
   canonicalId?: string;
 }
 
-export interface StoreOffer extends RetailerConfig {
+export interface StoreOffer extends RetailerConfig, ProductOfferMeta {
   price: number;
   formattedPrice: string;
 }
@@ -105,6 +119,47 @@ export interface SearchProductsParams {
   category?: ShoppingCategory;
 }
 
+export interface UserProfileSyncPayload {
+  name: string;
+  handle: string;
+  bio: string;
+  classification: UserClassification;
+  joinedSince: string;
+  accentIndex: number;
+  googleEmail?: string | null;
+  emailUpdatesOptIn?: boolean;
+}
+
+export interface UsernameCheckResult {
+  available: boolean;
+  reason?: string;
+}
+
+export interface GoogleAuthUser {
+  email: string;
+  name: string;
+  avatarUrl?: string;
+}
+
+export interface PublicProfile {
+  name: string;
+  handle: string;
+  bio: string;
+  joinedSince: string;
+  classification?: UserClassification;
+  avatarDataUrl?: string;
+  presetInitials: string;
+  presetBg: string;
+  accentIndex: number;
+}
+
+export interface PublicProfileQueryFallback {
+  n?: string | null;
+  b?: string | null;
+  j?: string | null;
+  t?: string | null;
+}
+
 export const API_BASE_URL = process.env.NEXT_PUBLIC_API_BASE_URL ?? '';
 
 export const categories: readonly ShoppingCategory[] = [
@@ -117,43 +172,285 @@ export const categories: readonly ShoppingCategory[] = [
 
 // TODO(backend): Replace with GET ${API_BASE_URL}/api/v1/retailers when backend endpoint is ready.
 export const retailersConfig: readonly RetailerConfig[] = [
-  { key: 'Amazon', group: 'E-commerce', deliveryCharge: 49, searchUrl: 'https://www.amazon.in/s?k=', platformId: 'amazon_in' },
-  { key: 'Flipkart', group: 'E-commerce', deliveryCharge: 40, searchUrl: 'https://www.flipkart.com/search?q=', platformId: 'flipkart' },
-  { key: 'Croma', group: 'E-commerce', deliveryCharge: 0, searchUrl: 'https://www.croma.com/searchB?q=' },
-  { key: 'Reliance Digital', group: 'E-commerce', deliveryCharge: 49, searchUrl: 'https://www.reliancedigital.in/search?q=' },
-  { key: 'Blinkit', group: 'Quick Commerce', deliveryCharge: 25, searchUrl: 'https://blinkit.com/s/?q=' },
-  { key: 'Zepto', group: 'Quick Commerce', deliveryCharge: 25, searchUrl: 'https://www.zeptonow.com/search?query=' },
-  { key: 'Swiggy Instamart', group: 'Quick Commerce', deliveryCharge: 25, searchUrl: 'https://www.swiggy.com/instamart/search?custom_back=true&query=' },
-  { key: 'BigBasket', group: 'E-commerce', deliveryCharge: 30, searchUrl: 'https://www.bigbasket.com/ps/?q=' },
-  { key: 'Tata 1mg', group: 'Pharma', deliveryCharge: 25, searchUrl: 'https://www.1mg.com/search/all?name=' },
-  { key: 'PharmEasy', group: 'Pharma', deliveryCharge: 30, searchUrl: 'https://pharmeasy.in/search/all?name=' },
-  { key: 'Apollo Pharmacy', group: 'Pharma', deliveryCharge: 25, searchUrl: 'https://www.apollopharmacy.in/search-medicines/' },
-  { key: 'Netmeds', group: 'Pharma', deliveryCharge: 25, searchUrl: 'https://www.netmeds.com/catalogsearch/result?q=' },
-  { key: 'Tata 1mg Labs', group: 'Lab Tests', deliveryCharge: 0, searchUrl: 'https://www.1mg.com/labs/search?name=' },
-  { key: 'Apollo 24|7', group: 'Lab Tests', deliveryCharge: 0, searchUrl: 'https://www.apollo247.com/lab-tests/search?query=' },
-  { key: 'PharmEasy Diagnostics', group: 'Lab Tests', deliveryCharge: 0, searchUrl: 'https://pharmeasy.in/diagnostics/search?test=' },
-  { key: 'Metropolis', group: 'Lab Tests', deliveryCharge: 0, searchUrl: 'https://www.metropolisindia.com/search?query=' },
+  { key: 'Amazon', group: 'E-commerce', deliveryCharge: 49, searchUrl: 'https://www.amazon.in/s?k=', defaultEta: 'Tomorrow', defaultLastUpdated: 'Updated 6m ago', platformId: 'amazon_in' },
+  { key: 'Flipkart', group: 'E-commerce', deliveryCharge: 40, searchUrl: 'https://www.flipkart.com/search?q=', defaultEta: '2 days', defaultLastUpdated: 'Updated 9m ago', platformId: 'flipkart' },
+  { key: 'Croma', group: 'E-commerce', deliveryCharge: 0, searchUrl: 'https://www.croma.com/searchB?q=', defaultEta: '2 days', defaultLastUpdated: 'Updated 14m ago' },
+  { key: 'Reliance Digital', group: 'E-commerce', deliveryCharge: 49, searchUrl: 'https://www.reliancedigital.in/search?q=', defaultEta: '3 days', defaultLastUpdated: 'Updated 18m ago' },
+  { key: 'Blinkit', group: 'Quick Commerce', deliveryCharge: 25, searchUrl: 'https://blinkit.com/s/?q=', defaultEta: '12 mins', defaultLastUpdated: 'Updated 2m ago' },
+  { key: 'Zepto', group: 'Quick Commerce', deliveryCharge: 25, searchUrl: 'https://www.zeptonow.com/search?query=', defaultEta: '10 mins', defaultLastUpdated: 'Updated 3m ago' },
+  { key: 'Swiggy Instamart', group: 'Quick Commerce', deliveryCharge: 25, searchUrl: 'https://www.swiggy.com/instamart/search?custom_back=true&query=', defaultEta: '15 mins', defaultLastUpdated: 'Updated 4m ago' },
+  { key: 'BigBasket', group: 'E-commerce', deliveryCharge: 30, searchUrl: 'https://www.bigbasket.com/ps/?q=', defaultEta: 'Tomorrow', defaultLastUpdated: 'Updated 11m ago' },
+  { key: 'Tata 1mg', group: 'Pharma', deliveryCharge: 25, searchUrl: 'https://www.1mg.com/search/all?name=', defaultEta: 'Same day', defaultLastUpdated: 'Updated 7m ago' },
+  { key: 'PharmEasy', group: 'Pharma', deliveryCharge: 30, searchUrl: 'https://pharmeasy.in/search/all?name=', defaultEta: 'Tomorrow', defaultLastUpdated: 'Updated 12m ago' },
+  { key: 'Apollo Pharmacy', group: 'Pharma', deliveryCharge: 25, searchUrl: 'https://www.apollopharmacy.in/search-medicines/', defaultEta: '2 hrs', defaultLastUpdated: 'Updated 5m ago' },
+  { key: 'Netmeds', group: 'Pharma', deliveryCharge: 25, searchUrl: 'https://www.netmeds.com/catalogsearch/result?q=', defaultEta: '2 days', defaultLastUpdated: 'Updated 16m ago' },
+  { key: 'Tata 1mg Labs', group: 'Lab Tests', deliveryCharge: 0, searchUrl: 'https://www.1mg.com/labs/search?name=', defaultEta: 'Tomorrow, 7 AM', defaultLastUpdated: 'Updated 20m ago' },
+  { key: 'Apollo 24|7', group: 'Lab Tests', deliveryCharge: 0, searchUrl: 'https://www.apollo247.com/lab-tests/search?query=', defaultEta: 'Next morning', defaultLastUpdated: 'Updated 15m ago' },
+  { key: 'PharmEasy Diagnostics', group: 'Lab Tests', deliveryCharge: 0, searchUrl: 'https://pharmeasy.in/diagnostics/search?test=', defaultEta: 'Tomorrow, 8 AM', defaultLastUpdated: 'Updated 22m ago' },
+  { key: 'Metropolis', group: 'Lab Tests', deliveryCharge: 0, searchUrl: 'https://www.metropolisindia.com/search?query=', defaultEta: 'Tomorrow, 7 AM', defaultLastUpdated: 'Updated 25m ago' },
 ];
 
 // TODO(backend): Replace with GET ${API_BASE_URL}/api/v1/search?q=&category= once live catalogue API is wired.
-// Each product now supports `imageUrl` (real CDN URL) with automatic fallback to `svgId`.
+// Each product supports `imageUrl` (real CDN URL) with automatic fallback to `svgId`, plus per-store `offerMetaMap`.
 export const productsData: readonly Product[] = [
-  { id: 's24fe-graphite', name: 'Samsung Galaxy S24 FE', brand: 'Samsung', variant: '128GB | Graphite', subtitle: 'Samsung · 128GB · Graphite', category: 'Smartphones', channels: ['Electronics'], specifications: ['128GB', 'Graphite', '5G'], tags: ['phone', 'mobile', 'galaxy', 's24', 'samsung'], imageUrl: null, svgId: 'phone-graphite', storePriceMap: { Amazon: 34999, Flipkart: 35499, Croma: 35990, 'Reliance Digital': 36499 } },
-  { id: 's24fe-blue', name: 'Samsung Galaxy S24 FE', brand: 'Samsung', variant: '128GB | Blue', subtitle: 'Samsung · 128GB · Blue', category: 'Smartphones', channels: ['Electronics'], specifications: ['128GB', 'Blue', '5G'], tags: ['phone', 'mobile', 'galaxy', 's24', 'samsung'], imageUrl: null, svgId: 'phone-blue', storePriceMap: { Amazon: 35499, Flipkart: 35999, Croma: 36490, 'Reliance Digital': 36999 } },
-  { id: 's24fe-mint', name: 'Samsung Galaxy S24 FE', brand: 'Samsung', variant: '256GB | Mint', subtitle: 'Samsung · 256GB · Mint', category: 'Smartphones', channels: ['Electronics'], specifications: ['256GB', 'Mint', '5G'], tags: ['phone', 'mobile', 'galaxy', 's24', 'samsung'], imageUrl: null, svgId: 'phone-mint', storePriceMap: { Amazon: 41999, Flipkart: 42499, Croma: 42990, 'Reliance Digital': 43499 } },
-  { id: 's24fe-white', name: 'Samsung Galaxy S24 FE', brand: 'Samsung', variant: '256GB | White', subtitle: 'Samsung · 256GB · White', category: 'Smartphones', channels: ['Electronics'], specifications: ['256GB', 'White', '5G'], tags: ['phone', 'mobile', 'galaxy', 's24', 'samsung'], imageUrl: null, svgId: 'phone-white', storePriceMap: { Amazon: 42499, Flipkart: 42999, Croma: 43490, 'Reliance Digital': 44999 } },
-  { id: 'buds-fe-graphite', name: 'Samsung Galaxy Buds FE', brand: 'Samsung', variant: 'Graphite | Active Noise Cancelling', subtitle: 'Samsung · Graphite · ANC', category: 'Audio', channels: ['Electronics'], specifications: ['Graphite', 'ANC', 'TWS'], tags: ['earbuds', 'audio', 'tws', 'headphones', 'buds'], imageUrl: null, svgId: 'buds-fe', storePriceMap: { Amazon: 7499, Flipkart: 7799, Croma: 7999, 'Reliance Digital': 8199 } },
-  { id: 'iphone-16-ultra', name: 'Apple iPhone 16', brand: 'Apple', variant: '128GB | Ultramarine', subtitle: 'Apple · 128GB · Ultramarine', category: 'Smartphones', channels: ['Electronics'], specifications: ['128GB', 'Ultramarine', '5G'], tags: ['iphone', 'apple', 'ios', 'phone', 'mobile'], imageUrl: null, svgId: 'phone-iphone16', storePriceMap: { Amazon: 74900, Flipkart: 75400, Croma: 75900, 'Reliance Digital': 76400 } },
-  { id: 'oneplus-12-emerald', name: 'OnePlus 12', brand: 'OnePlus', variant: '256GB | Flowy Emerald', subtitle: 'OnePlus · 256GB · Flowy Emerald', category: 'Smartphones', channels: ['Electronics'], specifications: ['256GB', 'Flowy Emerald', '5G'], tags: ['oneplus', 'android', 'phone', 'mobile'], imageUrl: null, svgId: 'phone-oneplus12', storePriceMap: { Amazon: 59999, Flipkart: 60499, Croma: 60999, 'Reliance Digital': 61499 } },
-  { id: 'xiaomi-14-jade', name: 'Xiaomi 14', brand: 'Xiaomi', variant: '512GB | Jade Green', subtitle: 'Xiaomi · 512GB · Jade Green', category: 'Smartphones', channels: ['Electronics'], specifications: ['512GB', 'Jade Green', '5G'], tags: ['xiaomi', 'mi', 'phone', 'mobile'], imageUrl: null, svgId: 'phone-xiaomi14', storePriceMap: { Amazon: 54999, Flipkart: 55499, Croma: 55999, 'Reliance Digital': 56999 } },
-  { id: 'aashirvaad-atta-5kg', name: 'Aashirvaad Shudh Chakki Atta', brand: 'Aashirvaad', variant: '5 kg | Whole Wheat Atta', subtitle: 'Aashirvaad · 5 kg · Whole Wheat', category: 'Groceries', channels: ['Groceries', 'Quick Commerce'], specifications: ['5 kg', 'Whole Wheat'], tags: ['wheat', 'atta', 'flour', 'chakki', 'grocery'], imageUrl: null, svgId: 'grain-bag', storePriceMap: { Amazon: 279, Flipkart: 269, BigBasket: 265, Blinkit: 279, Zepto: 275, 'Swiggy Instamart': 279 } },
-  { id: 'fortune-atta-5kg', name: 'Fortune Chakki Fresh Atta', brand: 'Fortune', variant: '5 kg | Whole Wheat Atta', subtitle: 'Fortune · 5 kg · Whole Wheat', category: 'Groceries', channels: ['Groceries', 'Quick Commerce'], specifications: ['5 kg', 'Whole Wheat'], tags: ['wheat', 'atta', 'flour', 'chakki', 'grocery'], imageUrl: null, svgId: 'grain-bag', storePriceMap: { Amazon: 265, Flipkart: 259, BigBasket: 255, Blinkit: 269, Zepto: 265, 'Swiggy Instamart': 269 } },
-  { id: 'organic-whole-wheat-1kg', name: 'Organic Whole Wheat Grains', brand: 'Organic Tattva', variant: '1 kg | Whole Wheat Grain', subtitle: 'Organic Tattva · 1 kg · Whole Wheat', category: 'Groceries', channels: ['Groceries'], specifications: ['1 kg', 'Whole Wheat', 'Organic'], tags: ['wheat', 'grain', 'whole grain', 'organic'], imageUrl: null, svgId: 'grain-bag', storePriceMap: { Amazon: 115, Flipkart: 109, BigBasket: 112 } },
-  { id: 'india-gate-basmati-5kg', name: 'India Gate Classic Basmati Rice', brand: 'India Gate', variant: '5 kg | Basmati Rice', subtitle: 'India Gate · 5 kg · Basmati', category: 'Groceries', channels: ['Groceries', 'Quick Commerce'], specifications: ['5 kg', 'Basmati'], tags: ['rice', 'basmati', 'grocery'], imageUrl: null, svgId: 'rice-bag', storePriceMap: { Amazon: 699, Flipkart: 689, BigBasket: 675, Blinkit: 719, Zepto: 709, 'Swiggy Instamart': 715 } },
-  { id: 'dettol-sanitizer-500ml', name: 'Dettol Original Hand Sanitizer', brand: 'Dettol', variant: '500 ml | Aloe Vera', subtitle: 'Dettol · 500 ml · Hand Sanitizer', category: 'Pharmacy', channels: ['Pharmacy', 'Quick Commerce'], specifications: ['500 ml', 'Hand Sanitizer'], tags: ['sanitizer', 'handwash', 'hygiene', 'pharmacy'], imageUrl: null, svgId: 'sanitizer-bottle', storePriceMap: { Amazon: 199, Flipkart: 189, 'Tata 1mg': 205, PharmEasy: 195, 'Apollo Pharmacy': 199, Netmeds: 189, Blinkit: 209, Zepto: 205 } },
-  { id: 'dr-morepen-thermometer', name: 'Dr Morepen Digital Thermometer', brand: 'Dr Morepen', variant: 'MT-100 | Digital', subtitle: 'Dr Morepen · MT-100 · Digital Thermometer', category: 'Pharmacy', channels: ['Pharmacy'], specifications: ['Digital', 'Thermometer'], tags: ['thermometer', 'temperature', 'digital', 'pharmacy'], imageUrl: null, svgId: 'thermometer-icon', storePriceMap: { Amazon: 175, Flipkart: 169, 'Tata 1mg': 179, PharmEasy: 185, 'Apollo Pharmacy': 180, Netmeds: 172 } },
-  { id: 'cbc-blood-test', name: 'Complete Blood Count (CBC)', brand: 'Diagnostics', variant: 'Blood Test | Home Collection', subtitle: 'Diagnostics · CBC · Home Collection', category: 'Lab Tests', channels: ['Lab Tests'], specifications: ['Blood Test', 'Home Collection'], tags: ['cbc', 'complete blood count', 'blood test', 'lab', 'diagnostic'], imageUrl: null, svgId: 'lab-test-icon', storePriceMap: { 'Tata 1mg Labs': 349, 'Apollo 24|7': 399, 'PharmEasy Diagnostics': 329, Metropolis: 399 } },
-  { id: 'hba1c-test', name: 'HbA1c Diabetes Test', brand: 'Diagnostics', variant: 'Blood Test | Home Collection', subtitle: 'Diagnostics · HbA1c · Home Collection', category: 'Lab Tests', channels: ['Lab Tests'], specifications: ['Blood Test', 'Home Collection', 'Diabetes'], tags: ['hba1c', 'diabetes', 'blood test', 'lab', 'diagnostic'], imageUrl: null, svgId: 'lab-test-icon', storePriceMap: { 'Tata 1mg Labs': 399, 'Apollo 24|7': 449, 'PharmEasy Diagnostics': 379, Metropolis: 450 } },
+  {
+    id: 's24fe-graphite',
+    name: 'Samsung Galaxy S24 FE',
+    brand: 'Samsung',
+    variant: '128GB | Graphite',
+    subtitle: 'Samsung · 128GB · Graphite',
+    category: 'Smartphones',
+    channels: ['Electronics'],
+    specifications: ['128GB', 'Graphite', '5G'],
+    tags: ['phone', 'mobile', 'galaxy', 's24', 'samsung'],
+    imageUrl: null,
+    svgId: 'phone-graphite',
+    storePriceMap: { Amazon: 34999, Flipkart: 35499, Croma: 35990, 'Reliance Digital': 36499 },
+    offerMetaMap: {
+      Amazon: { deliveryEta: 'Tomorrow', inStock: true, lastUpdated: 'Updated 4m ago' },
+      Flipkart: { deliveryEta: '2 days', inStock: true, lastUpdated: 'Updated 8m ago' },
+      Croma: { deliveryEta: '2 days', inStock: true, lastUpdated: 'Updated 12m ago' },
+      'Reliance Digital': { deliveryEta: '3 days', inStock: false, lastUpdated: 'Updated 19m ago' },
+    },
+  },
+  {
+    id: 's24fe-blue',
+    name: 'Samsung Galaxy S24 FE',
+    brand: 'Samsung',
+    variant: '128GB | Blue',
+    subtitle: 'Samsung · 128GB · Blue',
+    category: 'Smartphones',
+    channels: ['Electronics'],
+    specifications: ['128GB', 'Blue', '5G'],
+    tags: ['phone', 'mobile', 'galaxy', 's24', 'samsung'],
+    imageUrl: null,
+    svgId: 'phone-blue',
+    storePriceMap: { Amazon: 35499, Flipkart: 35999, Croma: 36490, 'Reliance Digital': 36999 },
+    offerMetaMap: {
+      Croma: { deliveryEta: '3 days', inStock: false, lastUpdated: 'Updated 21m ago' },
+    },
+  },
+  {
+    id: 's24fe-mint',
+    name: 'Samsung Galaxy S24 FE',
+    brand: 'Samsung',
+    variant: '256GB | Mint',
+    subtitle: 'Samsung · 256GB · Mint',
+    category: 'Smartphones',
+    channels: ['Electronics'],
+    specifications: ['256GB', 'Mint', '5G'],
+    tags: ['phone', 'mobile', 'galaxy', 's24', 'samsung'],
+    imageUrl: null,
+    svgId: 'phone-mint',
+    storePriceMap: { Amazon: 41999, Flipkart: 42499, Croma: 42990, 'Reliance Digital': 43499 },
+  },
+  {
+    id: 's24fe-white',
+    name: 'Samsung Galaxy S24 FE',
+    brand: 'Samsung',
+    variant: '256GB | White',
+    subtitle: 'Samsung · 256GB · White',
+    category: 'Smartphones',
+    channels: ['Electronics'],
+    specifications: ['256GB', 'White', '5G'],
+    tags: ['phone', 'mobile', 'galaxy', 's24', 'samsung'],
+    imageUrl: null,
+    svgId: 'phone-white',
+    storePriceMap: { Amazon: 42499, Flipkart: 42999, Croma: 43490, 'Reliance Digital': 44999 },
+  },
+  {
+    id: 'buds-fe-graphite',
+    name: 'Samsung Galaxy Buds FE',
+    brand: 'Samsung',
+    variant: 'Graphite | Active Noise Cancelling',
+    subtitle: 'Samsung · Graphite · ANC',
+    category: 'Audio',
+    channels: ['Electronics'],
+    specifications: ['Graphite', 'ANC', 'TWS'],
+    tags: ['earbuds', 'audio', 'tws', 'headphones', 'buds'],
+    imageUrl: null,
+    svgId: 'buds-fe',
+    storePriceMap: { Amazon: 7499, Flipkart: 7799, Croma: 7999, 'Reliance Digital': 8199 },
+    offerMetaMap: {
+      Amazon: { deliveryEta: 'Tomorrow', inStock: true, lastUpdated: 'Updated 5m ago' },
+      Flipkart: { deliveryEta: '2 days', inStock: false, lastUpdated: 'Updated 15m ago' },
+    },
+  },
+  {
+    id: 'iphone-16-ultra',
+    name: 'Apple iPhone 16',
+    brand: 'Apple',
+    variant: '128GB | Ultramarine',
+    subtitle: 'Apple · 128GB · Ultramarine',
+    category: 'Smartphones',
+    channels: ['Electronics'],
+    specifications: ['128GB', 'Ultramarine', '5G'],
+    tags: ['iphone', 'apple', 'ios', 'phone', 'mobile'],
+    imageUrl: null,
+    svgId: 'phone-iphone16',
+    storePriceMap: { Amazon: 74900, Flipkart: 75400, Croma: 75900, 'Reliance Digital': 76400 },
+    offerMetaMap: {
+      Amazon: { deliveryEta: 'Tomorrow', inStock: true, lastUpdated: 'Updated 3m ago' },
+      Flipkart: { deliveryEta: '2 days', inStock: true, lastUpdated: 'Updated 7m ago' },
+      Croma: { deliveryEta: 'Same day', inStock: true, lastUpdated: 'Updated 10m ago' },
+      'Reliance Digital': { deliveryEta: '3 days', inStock: false, lastUpdated: 'Updated 24m ago' },
+    },
+  },
+  {
+    id: 'oneplus-12-emerald',
+    name: 'OnePlus 12',
+    brand: 'OnePlus',
+    variant: '256GB | Flowy Emerald',
+    subtitle: 'OnePlus · 256GB · Flowy Emerald',
+    category: 'Smartphones',
+    channels: ['Electronics'],
+    specifications: ['256GB', 'Flowy Emerald', '5G'],
+    tags: ['oneplus', 'android', 'phone', 'mobile'],
+    imageUrl: null,
+    svgId: 'phone-oneplus12',
+    storePriceMap: { Amazon: 59999, Flipkart: 60499, Croma: 60999, 'Reliance Digital': 61499 },
+  },
+  {
+    id: 'xiaomi-14-jade',
+    name: 'Xiaomi 14',
+    brand: 'Xiaomi',
+    variant: '512GB | Jade Green',
+    subtitle: 'Xiaomi · 512GB · Jade Green',
+    category: 'Smartphones',
+    channels: ['Electronics'],
+    specifications: ['512GB', 'Jade Green', '5G'],
+    tags: ['xiaomi', 'mi', 'phone', 'mobile'],
+    imageUrl: null,
+    svgId: 'phone-xiaomi14',
+    storePriceMap: { Amazon: 54999, Flipkart: 55499, Croma: 55999, 'Reliance Digital': 56999 },
+  },
+  {
+    id: 'aashirvaad-atta-5kg',
+    name: 'Aashirvaad Shudh Chakki Atta',
+    brand: 'Aashirvaad',
+    variant: '5 kg | Whole Wheat Atta',
+    subtitle: 'Aashirvaad · 5 kg · Whole Wheat',
+    category: 'Groceries',
+    channels: ['Groceries', 'Quick Commerce'],
+    specifications: ['5 kg', 'Whole Wheat'],
+    tags: ['wheat', 'atta', 'flour', 'chakki', 'grocery'],
+    imageUrl: null,
+    svgId: 'grain-bag',
+    storePriceMap: { Amazon: 279, Flipkart: 269, BigBasket: 265, Blinkit: 279, Zepto: 275, 'Swiggy Instamart': 279 },
+    offerMetaMap: {
+      Blinkit: { deliveryEta: '12 mins', inStock: true, lastUpdated: 'Updated 2m ago' },
+      Zepto: { deliveryEta: '10 mins', inStock: true, lastUpdated: 'Updated 3m ago' },
+      'Swiggy Instamart': { deliveryEta: '18 mins', inStock: false, lastUpdated: 'Updated 6m ago' },
+    },
+  },
+  {
+    id: 'fortune-atta-5kg',
+    name: 'Fortune Chakki Fresh Atta',
+    brand: 'Fortune',
+    variant: '5 kg | Whole Wheat Atta',
+    subtitle: 'Fortune · 5 kg · Whole Wheat',
+    category: 'Groceries',
+    channels: ['Groceries', 'Quick Commerce'],
+    specifications: ['5 kg', 'Whole Wheat'],
+    tags: ['wheat', 'atta', 'flour', 'chakki', 'grocery'],
+    imageUrl: null,
+    svgId: 'grain-bag',
+    storePriceMap: { Amazon: 265, Flipkart: 259, BigBasket: 255, Blinkit: 269, Zepto: 265, 'Swiggy Instamart': 269 },
+  },
+  {
+    id: 'organic-whole-wheat-1kg',
+    name: 'Organic Whole Wheat Grains',
+    brand: 'Organic Tattva',
+    variant: '1 kg | Whole Wheat Grain',
+    subtitle: 'Organic Tattva · 1 kg · Whole Wheat',
+    category: 'Groceries',
+    channels: ['Groceries'],
+    specifications: ['1 kg', 'Whole Wheat', 'Organic'],
+    tags: ['wheat', 'grain', 'whole grain', 'organic'],
+    imageUrl: null,
+    svgId: 'grain-bag',
+    storePriceMap: { Amazon: 115, Flipkart: 109, BigBasket: 112 },
+  },
+  {
+    id: 'india-gate-basmati-5kg',
+    name: 'India Gate Classic Basmati Rice',
+    brand: 'India Gate',
+    variant: '5 kg | Basmati Rice',
+    subtitle: 'India Gate · 5 kg · Basmati',
+    category: 'Groceries',
+    channels: ['Groceries', 'Quick Commerce'],
+    specifications: ['5 kg', 'Basmati'],
+    tags: ['rice', 'basmati', 'grocery'],
+    imageUrl: null,
+    svgId: 'rice-bag',
+    storePriceMap: { Amazon: 699, Flipkart: 689, BigBasket: 675, Blinkit: 719, Zepto: 709, 'Swiggy Instamart': 715 },
+    offerMetaMap: {
+      Zepto: { deliveryEta: '11 mins', inStock: false, lastUpdated: 'Updated 4m ago' },
+    },
+  },
+  {
+    id: 'dettol-sanitizer-500ml',
+    name: 'Dettol Original Hand Sanitizer',
+    brand: 'Dettol',
+    variant: '500 ml | Aloe Vera',
+    subtitle: 'Dettol · 500 ml · Hand Sanitizer',
+    category: 'Pharmacy',
+    channels: ['Pharmacy', 'Quick Commerce'],
+    specifications: ['500 ml', 'Hand Sanitizer'],
+    tags: ['sanitizer', 'handwash', 'hygiene', 'pharmacy'],
+    imageUrl: null,
+    svgId: 'sanitizer-bottle',
+    storePriceMap: { Amazon: 199, Flipkart: 189, 'Tata 1mg': 205, PharmEasy: 195, 'Apollo Pharmacy': 199, Netmeds: 189, Blinkit: 209, Zepto: 205 },
+    offerMetaMap: {
+      Netmeds: { deliveryEta: '3 days', inStock: false, lastUpdated: 'Updated 17m ago' },
+      'Apollo Pharmacy': { deliveryEta: '2 hrs', inStock: true, lastUpdated: 'Updated 4m ago' },
+    },
+  },
+  {
+    id: 'dr-morepen-thermometer',
+    name: 'Dr Morepen Digital Thermometer',
+    brand: 'Dr Morepen',
+    variant: 'MT-100 | Digital',
+    subtitle: 'Dr Morepen · MT-100 · Digital Thermometer',
+    category: 'Pharmacy',
+    channels: ['Pharmacy'],
+    specifications: ['Digital', 'Thermometer'],
+    tags: ['thermometer', 'temperature', 'digital', 'pharmacy'],
+    imageUrl: null,
+    svgId: 'thermometer-icon',
+    storePriceMap: { Amazon: 175, Flipkart: 169, 'Tata 1mg': 179, PharmEasy: 185, 'Apollo Pharmacy': 180, Netmeds: 172 },
+  },
+  {
+    id: 'cbc-blood-test',
+    name: 'Complete Blood Count (CBC)',
+    brand: 'Diagnostics',
+    variant: 'Blood Test | Home Collection',
+    subtitle: 'Diagnostics · CBC · Home Collection',
+    category: 'Lab Tests',
+    channels: ['Lab Tests'],
+    specifications: ['Blood Test', 'Home Collection'],
+    tags: ['cbc', 'complete blood count', 'blood test', 'lab', 'diagnostic'],
+    imageUrl: null,
+    svgId: 'lab-test-icon',
+    storePriceMap: { 'Tata 1mg Labs': 349, 'Apollo 24|7': 399, 'PharmEasy Diagnostics': 329, Metropolis: 399 },
+    offerMetaMap: {
+      Metropolis: { deliveryEta: 'Slots full today', inStock: false, lastUpdated: 'Updated 12m ago' },
+    },
+  },
+  {
+    id: 'hba1c-test',
+    name: 'HbA1c Diabetes Test',
+    brand: 'Diagnostics',
+    variant: 'Blood Test | Home Collection',
+    subtitle: 'Diagnostics · HbA1c · Home Collection',
+    category: 'Lab Tests',
+    channels: ['Lab Tests'],
+    specifications: ['Blood Test', 'Home Collection', 'Diabetes'],
+    tags: ['hba1c', 'diabetes', 'blood test', 'lab', 'diagnostic'],
+    imageUrl: null,
+    svgId: 'lab-test-icon',
+    storePriceMap: { 'Tata 1mg Labs': 399, 'Apollo 24|7': 449, 'PharmEasy Diagnostics': 379, Metropolis: 450 },
+  },
 ];
 
 export const SCHEMA_PREVIEW_JSON = `{
@@ -168,6 +465,15 @@ export const SCHEMA_PREVIEW_JSON = `{
   "region_pincode": "400710",
   "captured_at_utc": "2026-12-14T15:00:00.000Z"
 }`;
+
+export function getOfferMeta(product: Product, store: RetailerConfig): ProductOfferMeta {
+  const override = product.offerMetaMap?.[store.key];
+  return {
+    deliveryEta: override?.deliveryEta ?? store.defaultEta,
+    inStock: override?.inStock ?? true,
+    lastUpdated: override?.lastUpdated ?? store.defaultLastUpdated,
+  };
+}
 
 export function getCategories(): readonly ShoppingCategory[] {
   return categories;
@@ -194,7 +500,6 @@ export async function getProducts(): Promise<Product[]> {
  * TODO(backend): Replace with `fetch(\`${API_BASE_URL}/api/v1/search?q=...\`)`.
  */
 export async function searchProducts(_params: SearchProductsParams): Promise<Product[]> {
-  // Filtering is currently executed client-side against `productsData` via DaamContext.
   return [...productsData];
 }
 
@@ -205,6 +510,151 @@ export async function searchProducts(_params: SearchProductsParams): Promise<Pro
  */
 export async function getProductById(productId: string): Promise<Product | null> {
   return productsData.find((p) => p.id === productId) ?? null;
+}
+
+/**
+ * Sync user onboarding / profile metadata (including `joinedSince` and `classification`).
+ * TODO(backend): POST to `${API_BASE_URL}/api/v1/users/profile` once accounts are enabled.
+ */
+export async function syncUserProfile(
+  payload: UserProfileSyncPayload,
+): Promise<{ synced: boolean; payload: UserProfileSyncPayload }> {
+  return { synced: false, payload };
+}
+
+const RESERVED_HANDLES = new Set([
+  'daam',
+  'admin',
+  'support',
+  'aarav',
+  'official',
+  'help',
+  'root',
+  'api',
+]);
+
+/**
+ * Live username availability check used in 1st-timer onboarding and Profile Edit.
+ * Mock implementation treats reserved handles (`daam`, `admin`, `support`, `aarav`) as taken.
+ *
+ * TODO(backend): Replace with `GET ${API_BASE_URL}/api/v1/users/check-handle?handle=${encodeURIComponent(clean)}`
+ * backed by a unique lowercase index on the users table.
+ */
+export async function checkUsernameAvailability(
+  rawHandle: string,
+  currentHandle?: string,
+): Promise<UsernameCheckResult> {
+  const clean = rawHandle.trim().replace(/^@+/, '').toLowerCase();
+  const cleanCurrent = currentHandle?.trim().replace(/^@+/, '').toLowerCase() ?? '';
+
+  await new Promise((resolve) => setTimeout(resolve, 220));
+
+  if (!clean) {
+    return { available: false, reason: 'Username is required' };
+  }
+  if (clean.length < 2) {
+    return { available: false, reason: 'Minimum 2 characters' };
+  }
+  if (!/^[a-z0-9._-]+$/.test(clean)) {
+    return { available: false, reason: 'Use letters, numbers, ., _, or -' };
+  }
+  if (cleanCurrent && clean === cleanCurrent) {
+    return { available: true };
+  }
+  if (RESERVED_HANDLES.has(clean)) {
+    return { available: false, reason: 'Already taken' };
+  }
+  return { available: true };
+}
+
+/**
+ * Optional Google Sign-In flow (mock-ready for local UI testing).
+ *
+ * TODO(backend): Replace with real Google OAuth 2.0 / PKCE flow
+ * (`GET ${API_BASE_URL}/api/v1/auth/google` -> session cookie / verified ID token).
+ */
+export async function signInWithGoogle(): Promise<GoogleAuthUser> {
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  return {
+    email: 'shopper.demo@gmail.com',
+    name: 'Daam Shopper',
+  };
+}
+
+/**
+ * Sign out of the optional Google session (mock-ready).
+ *
+ * TODO(backend): Replace with `POST ${API_BASE_URL}/api/v1/auth/logout` to revoke session.
+ */
+export async function signOutGoogle(): Promise<void> {
+  await new Promise((resolve) => setTimeout(resolve, 120));
+}
+
+/**
+ * Resolve a public Daam Pass profile by handle for `/u/[handle]`.
+ * Falls back to compact QR query params (`?n=&b=&j=&t=`) and optional local profile state
+ * until the backend user database is wired.
+ *
+ * TODO(backend): Replace with `GET ${API_BASE_URL}/api/v1/users/${cleanHandle}`.
+ */
+export async function getPublicProfile(
+  rawHandle: string,
+  queryFallback?: PublicProfileQueryFallback,
+  localProfile?: PublicProfile | null,
+): Promise<PublicProfile> {
+  const cleanHandle = decodeURIComponent(rawHandle || 'guest')
+    .replace(/^@+/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '') || 'guest';
+  const formattedHandle = `@${cleanHandle}`;
+
+  const qName = queryFallback?.n?.trim();
+  const qBio = queryFallback?.b?.trim();
+  const qJoined = queryFallback?.j?.trim();
+  const qClassification = queryFallback?.t?.trim() as UserClassification | undefined;
+
+  const localClean = localProfile?.handle
+    ?.replace(/^@+/, '')
+    .toLowerCase()
+    .replace(/[^a-z0-9._-]/g, '');
+  const matchesLocal = Boolean(localProfile && localClean === cleanHandle);
+
+  const name =
+    qName ||
+    (matchesLocal ? localProfile?.name : undefined) ||
+    cleanHandle
+      .split(/[._-]+/)
+      .filter(Boolean)
+      .map((part) => part[0].toUpperCase() + part.slice(1))
+      .join(' ') ||
+    'Daam Shopper';
+
+  const initials =
+    (matchesLocal && localProfile?.presetInitials) ||
+    name
+      .split(/\s+/)
+      .map((s) => s[0])
+      .join('')
+      .slice(0, 2)
+      .toUpperCase() ||
+    'DA';
+
+  return {
+    name,
+    handle: formattedHandle,
+    bio:
+      qBio ||
+      (matchesLocal ? localProfile?.bio : undefined) ||
+      'Comparing prices and building smarter baskets on Daam.',
+    joinedSince:
+      qJoined || (matchesLocal ? localProfile?.joinedSince : undefined) || 'December 2026',
+    classification:
+      qClassification || (matchesLocal ? localProfile?.classification : undefined),
+    avatarDataUrl: matchesLocal ? localProfile?.avatarDataUrl : undefined,
+    presetInitials: initials,
+    presetBg: (matchesLocal && localProfile?.presetBg) || '#0c0d10',
+    accentIndex: (matchesLocal && localProfile?.accentIndex) || 0,
+  };
 }
 
 /**
@@ -250,6 +700,7 @@ export function buildSnapshotRows(
       for (const [storeName, basePrice] of Object.entries(prod.storePriceMap)) {
         const storeObj = retailersConfig.find((r) => r.key === storeName);
         const drift = step === 0 ? 0 : (((step * 13 + prod.id.length) % 5) - 2) * 50;
+        const meta = storeObj ? getOfferMeta(prod, storeObj) : { inStock: true };
         rows.push({
           product_id: prod.id,
           canonical_title: `${prod.name} (${prod.variant.replace(' | ', ', ')})`,
@@ -258,7 +709,7 @@ export function buildSnapshotRows(
           retailer: storeName.toLowerCase().replace(/[^a-z0-9]+/g, '_'),
           price_inr: Math.max(49, basePrice + drift),
           delivery_inr: storeObj ? storeObj.deliveryCharge : 0,
-          in_stock: true,
+          in_stock: meta.inStock,
           region_pincode: activePin,
           captured_at_utc: ts,
         });
@@ -287,4 +738,3 @@ export function submitFeedbackRecord(
     return { success: true, storage: 'session' };
   }
 }
-

@@ -472,6 +472,42 @@ html[data-theme="light"] .search-shell {
     overflow-y: auto;
     padding: 22px;
   }
+  .product-standalone-panel {
+    grid-template-columns: minmax(0, 1fr);
+    max-height: none;
+    overflow-y: visible;
+    padding: 20px;
+    gap: 18px;
+  }
+}
+
+/* Monochrome liquid-glass shimmer loading skeleton */
+@keyframes daamShimmerSweep {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+.daam-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(20, 24, 32, 0.055) 25%,
+    rgba(20, 24, 32, 0.115) 50%,
+    rgba(20, 24, 32, 0.055) 75%
+  );
+  background-size: 200% 100%;
+  animation: daamShimmerSweep 1.5s ease-in-out infinite;
+}
+html[data-theme="dark"] .daam-shimmer {
+  background: linear-gradient(
+    90deg,
+    rgba(255, 255, 255, 0.05) 25%,
+    rgba(255, 255, 255, 0.12) 50%,
+    rgba(255, 255, 255, 0.05) 75%
+  );
+  background-size: 200% 100%;
 }
 
 ::-webkit-scrollbar { width: 6px; height: 6px; }

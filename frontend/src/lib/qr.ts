@@ -493,9 +493,43 @@ class QRCode {
   }
 }
 
+export function cleanProfileHandle(handle: string): string {
+  return (
+    String(handle || '')
+      .trim()
+      .replace(/^@+/, '')
+      .toLowerCase()
+      .replace(/[^a-z0-9._-]/g, '') || 'guest'
+  );
+}
+
+export interface ProfilePassUrlParams {
+  handle: string;
+  name: string;
+  bio?: string;
+  joinedSince?: string;
+  classification?: string;
+}
+
+/**
+ * Builds a scannable cross-device `/u/[handle]` URL embedding compact profile metadata
+ * so QR scans from phones display real user info before a backend DB is connected.
+ */
+export function buildProfilePassUrl(origin: string, params: ProfilePassUrlParams): string {
+  const safeOrigin = (origin || 'https://daam.shop').replace(/\/+$/, '');
+  const slug = cleanProfileHandle(params.handle);
+  const query = new URLSearchParams();
+  if (params.name.trim()) query.set('n', params.name.trim().slice(0, 36));
+  if (params.bio?.trim()) query.set('b', params.bio.trim().slice(0, 72));
+  if (params.joinedSince?.trim()) query.set('j', params.joinedSince.trim().slice(0, 24));
+  if (params.classification?.trim()) query.set('t', params.classification.trim().slice(0, 28));
+  const qs = query.toString();
+  return `${safeOrigin}/u/${encodeURIComponent(slug)}${qs ? `?${qs}` : ''}`;
+}
+
 export function getQrModules(text: string): boolean[][] {
   const qr = new QRCode(-1, QRErrorCorrectLevel.M);
-  qr.addData(String(text).slice(0, 220));
+  qr.addData(String(text).slice(0, 270));
   qr.make();
   return qr.modules.map((row) => row.map(Boolean));
 }

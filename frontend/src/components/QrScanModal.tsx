@@ -57,9 +57,12 @@ export function QrScanModal() {
       <p id="scan-modal-handle" className="text-[13px] font-medium ink-secondary">
         {profile.handle}
       </p>
-      <p id="scan-modal-bio" className="text-[12.5px] ink-secondary mt-1.5">
-        {profile.bio}
-      </p>
+      <p className="text-[11.5px] ink-muted mt-1">Joined since {profile.joinedSince}</p>
+      {profile.bio && (
+        <p id="scan-modal-bio" className="text-[12.5px] ink-secondary mt-1.5">
+          {profile.bio}
+        </p>
+      )}
 
       <div className="grid grid-cols-3 gap-2 mt-4 mb-5">
         <div className="subtle-glass rounded-[16px] py-2">
@@ -103,7 +106,7 @@ export function QrScanModal() {
           onClick={() => void copyProfileQrText()}
           className="btn-light-pill flex-1 h-[42px] text-[12.5px]"
         >
-          Copy Card
+          Copy Link
         </button>
       </div>
     </OriginModal>

@@ -158,7 +158,12 @@ export default function AboutPage() {
         <div className="pt-4 border-t hairline-border flex flex-wrap items-center justify-between gap-4">
           <div className="text-[13px] ink-secondary">
             For contact:{' '}
-            <span className="font-medium ink-primary">{/* TODO: Add contact email */}</span>
+            <a
+              href="mailto:support.daam@gmail.com"
+              className="font-medium ink-primary hover:underline"
+            >
+              support.daam@gmail.com
+            </a>
           </div>
           <div className="flex flex-wrap items-center gap-2.5">
             <Link

@@ -1,20 +1,47 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import React, { useEffect, useState } from 'react';
+import { USER_CLASSIFICATIONS, type UserClassification } from '@/lib/config';
 import { useDaam } from '@/context/DaamContext';
+import { GoogleMark } from './GoogleMark';
+import { useUsernameAvailability } from '@/hooks/useUsernameAvailability';
+
+function sanitizeHandleInput(raw: string): string {
+  const cleaned = raw
+    .replace(/^@+/, '')
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/[^a-z0-9._-]/g, '');
+  return cleaned ? `@${cleaned}` : '';
+}
 
 export function OnboardingOverlay() {
   const {
+    profile,
+    isGoogleSigningIn,
+    connectGoogleAccount,
+    disconnectGoogleAccount,
+    toggleEmailUpdatesOptIn,
     isOnboardingOpen,
     onboardingMode,
     onboardingStage,
     handleOnboardingContinue,
     installExtensionInOnboarding,
+    completeProfileOnboarding,
     completeOnboarding,
   } = useDaam();
 
   const [mounted, setMounted] = useState(false);
   const [animOpen, setAnimOpen] = useState(false);
+
+  // Stage 3 identity & classification fields (1st Timer only).
+  const [name, setName] = useState('');
+  const [handle, setHandle] = useState('');
+  const [bio, setBio] = useState('');
+  const [classification, setClassification] = useState<UserClassification>(
+    'All-Round Deal Hunter',
+  );
+  const [formError, setFormError] = useState('');
 
   useEffect(() => {
     let raf1 = 0;
@@ -23,6 +50,7 @@ export function OnboardingOverlay() {
 
     if (isOnboardingOpen) {
       setMounted(true);
+      setFormError('');
       raf1 = requestAnimationFrame(() => {
         raf2 = requestAnimationFrame(() => setAnimOpen(true));
       });
@@ -42,6 +70,52 @@ export function OnboardingOverlay() {
 
   const isRepeater = onboardingMode === 'repeater';
 
+  const handleCheck = useUsernameAvailability(handle, {
+    enabled: isOnboardingOpen && onboardingStage === 3,
+  });
+
+  const handleProfileSubmit = (e: React.FormEvent) => {
+    e.preventDefault();
+    const cleanName = name.trim();
+    const cleanSlug = handle.replace(/^@+/, '').trim();
+    if (!cleanName) {
+      setFormError('Please enter your display name.');
+      return;
+    }
+    if (!cleanSlug) {
+      setFormError('Please choose a @username handle.');
+      return;
+    }
+    if (handleCheck.status === 'checking') {
+      setFormError('Checking username availability...');
+      return;
+    }
+    if (handleCheck.status === 'taken' || handleCheck.status === 'invalid') {
+      setFormError('Please choose an available @username handle.');
+      return;
+    }
+    setFormError('');
+    completeProfileOnboarding({
+      name: cleanName,
+      handle: `@${cleanSlug}`,
+      bio,
+      classification,
+    });
+  };
+
+  const handleOnboardingGoogle = async () => {
+    const user = await connectGoogleAccount();
+    if (user && !name.trim()) {
+      setName(user.name);
+      setFormError('');
+    }
+  };
+
+  const canContinueOnboarding =
+    name.trim().length > 0 &&
+    handle.replace(/^@+/, '').trim().length >= 2 &&
+    handleCheck.status === 'available';
+
   return (
     <div
       id="onboarding-overlay"
@@ -49,8 +123,8 @@ export function OnboardingOverlay() {
         animOpen ? 'is-open' : ''
       }`}
     >
-      <div className="liquid-glass-strong origin-modal-panel relative w-full max-w-[448px] rounded-[30px] px-8 sm:px-10 py-9 text-center flex flex-col items-center">
-        {/* STAGE 1: Welcome (Shown to Repeater as the ONLY step, and to 1st Timer as step 1 of 3) */}
+      <div className="liquid-glass-strong origin-modal-panel relative w-full max-w-[448px] rounded-[30px] px-8 sm:px-10 py-9 text-center flex flex-col items-center max-h-[92vh] overflow-y-auto">
+        {/* STAGE 1: Welcome (Repeater = ONLY step; 1st Timer = step 1 of 4) */}
         <div
           id="onboarding-stage-1"
           className={`stage-panel w-full flex flex-col items-center ${
@@ -225,11 +299,191 @@ export function OnboardingOverlay() {
           </button>
         </div>
 
-        {/* STAGE 3: Post-Install Confirmation (1st Timer ONLY) */}
-        <div
+        {/* STAGE 3: Identity & User Classification (1st Timer ONLY) */}
+        <form
           id="onboarding-stage-3"
-          className={`stage-panel w-full text-left flex flex-col ${
+          onSubmit={handleProfileSubmit}
+          noValidate
+          className={`stage-panel w-full text-left flex flex-col space-y-3.5 ${
             onboardingStage !== 3 ? 'stage-hidden' : ''
+          }`}
+        >
+          <div>
+            <h2 className="text-[22px] font-bold ink-primary tracking-[-0.025em] mb-1">
+              Set up your Daam Pass.
+            </h2>
+            <p className="text-[13px] ink-secondary leading-relaxed">
+              Personalize your local profile card before heading into the search engine.
+            </p>
+          </div>
+
+          {profile.googleEmail ? (
+            <div className="p-3 rounded-[18px] subtle-glass space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2 min-w-0">
+                  <GoogleMark className="w-3.5 h-3.5 ink-primary shrink-0" />
+                  <span className="text-[12px] font-semibold ink-primary truncate">
+                    {profile.googleEmail}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => void disconnectGoogleAccount()}
+                  className="text-[11px] font-medium ink-secondary hover:text-rose-500 cursor-pointer shrink-0"
+                >
+                  Sign out
+                </button>
+              </div>
+              <div className="flex items-center justify-between gap-3 pt-2 border-t hairline-border">
+                <span className="text-[11px] ink-secondary">
+                  Email me product &amp; price updates
+                </span>
+                <button
+                  type="button"
+                  role="switch"
+                  aria-checked={profile.emailUpdatesOptIn}
+                  aria-label="Email me product and price updates"
+                  onClick={toggleEmailUpdatesOptIn}
+                  className="pill-switch"
+                >
+                  <span className="pill-switch-thumb" />
+                </button>
+              </div>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={isGoogleSigningIn}
+              onClick={() => void handleOnboardingGoogle()}
+              className="btn-light-pill w-full h-[38px] text-[12.5px] font-semibold"
+            >
+              <GoogleMark className="w-3.5 h-3.5 ink-primary shrink-0" />
+              <span>
+                {isGoogleSigningIn ? 'Connecting...' : 'Continue with Google (optional)'}
+              </span>
+            </button>
+          )}
+
+          <div>
+            <label
+              htmlFor="onboarding-name"
+              className="block text-[11.5px] font-medium ink-secondary mb-1"
+            >
+              Display Name <span className="ink-muted">*</span>
+            </label>
+            <input
+              id="onboarding-name"
+              type="text"
+              required
+              maxLength={48}
+              value={name}
+              onChange={(e) => {
+                setName(e.target.value);
+                if (formError) setFormError('');
+              }}
+              placeholder="e.g. Riya Sharma"
+              className="w-full h-[40px] px-4 rounded-full subtle-glass text-[13px] font-medium ink-primary placeholder-[#868a96] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <label
+              htmlFor="onboarding-handle"
+              className="block text-[11.5px] font-medium ink-secondary mb-1"
+            >
+              Username <span className="ink-muted">*</span>
+            </label>
+            <input
+              id="onboarding-handle"
+              type="text"
+              required
+              maxLength={32}
+              value={handle}
+              onChange={(e) => {
+                setHandle(sanitizeHandleInput(e.target.value));
+                if (formError) setFormError('');
+              }}
+              placeholder="@riya.sharma"
+              className="w-full h-[40px] px-4 rounded-full subtle-glass text-[13px] font-medium ink-primary placeholder-[#868a96] focus:outline-none"
+            />
+            {handleCheck.status !== 'idle' && (
+              <p
+                className={`text-[11px] font-medium mt-1 px-2 ${
+                  handleCheck.status === 'taken' || handleCheck.status === 'invalid'
+                    ? 'text-rose-500'
+                    : handleCheck.status === 'available'
+                      ? 'text-[#16a34a]'
+                      : 'ink-muted'
+                }`}
+              >
+                {handleCheck.message}
+              </p>
+            )}
+          </div>
+
+          <div>
+            <label
+              htmlFor="onboarding-bio"
+              className="block text-[11.5px] font-medium ink-secondary mb-1"
+            >
+              Short Bio <span className="ink-muted">(optional)</span>
+            </label>
+            <input
+              id="onboarding-bio"
+              type="text"
+              maxLength={100}
+              value={bio}
+              onChange={(e) => setBio(e.target.value)}
+              placeholder="What do you usually shop for?"
+              className="w-full h-[40px] px-4 rounded-full subtle-glass text-[13px] font-medium ink-primary placeholder-[#868a96] focus:outline-none"
+            />
+          </div>
+
+          <div>
+            <span className="block text-[11.5px] font-medium ink-secondary mb-1.5">
+              How do you shop?
+            </span>
+            <div className="flex flex-wrap gap-1.5">
+              {USER_CLASSIFICATIONS.map((option) => {
+                const selected = classification === option;
+                return (
+                  <button
+                    key={option}
+                    type="button"
+                    onClick={() => setClassification(option)}
+                    className={`h-[32px] px-3.5 text-[11.5px] ${
+                      selected ? 'btn-dark-pill' : 'btn-light-pill'
+                    }`}
+                  >
+                    {option}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
+
+          {formError && (
+            <p className="text-[12px] text-rose-500 font-medium pt-0.5">{formError}</p>
+          )}
+
+          <button
+            type="submit"
+            disabled={!canContinueOnboarding}
+            aria-disabled={!canContinueOnboarding}
+            className={`btn-dark-pill w-full h-[46px] text-[14px] mt-1 ${
+              !canContinueOnboarding ? 'opacity-50 !cursor-not-allowed' : ''
+            }`}
+          >
+            <span>Save &amp; Continue</span>
+            <span>→</span>
+          </button>
+        </form>
+
+        {/* STAGE 4: Post-Install Confirmation (1st Timer ONLY) */}
+        <div
+          id="onboarding-stage-4"
+          className={`stage-panel w-full text-left flex flex-col ${
+            onboardingStage !== 4 ? 'stage-hidden' : ''
           }`}
         >
           <div className="w-10 h-10 rounded-full btn-dark-pill mb-4 pointer-events-none">
@@ -289,4 +543,3 @@ export function OnboardingOverlay() {
     </div>
   );
 }
-

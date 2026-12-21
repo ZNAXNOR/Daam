@@ -75,6 +75,18 @@ export default function PrivacyPage() {
                 enter sensitive personal, financial, or medical details in feedback text.
               </p>
             </div>
+            <div className="subtle-glass rounded-[20px] p-4 md:col-span-2">
+              <div className="font-semibold ink-primary mb-1">
+                E. Optional Google Sign-In &amp; Email Updates
+              </div>
+              <p className="ink-secondary">
+                Signing in with Google is strictly optional. If you choose to connect Google, Daam
+                stores only your Google display name and email address to support profile sync.
+                Product and price update emails are strictly opt-in (disabled by default) and
+                include one-click unsubscribe as well as an instant opt-out toggle in your Profile.
+                Daam never accesses your Gmail inbox, contacts, or Google Drive.
+              </p>
+            </div>
           </div>
         </section>
 
@@ -149,8 +161,9 @@ export default function PrivacyPage() {
             </strong>
             —you have the right to access a summary of any personal data held by us (such as support
             emails), correct your details, erase your data immediately (locally via browser settings
-            or remotely by request), withdraw location or extension consent at any time without
-            penalty, and escalate privacy concerns to our Grievance Officer. Daam is a
+            or remotely by request), withdraw location, email, or extension consent at any time
+            without penalty (including signing out of optional Google Sign-In), and escalate
+            privacy concerns to our Grievance Officer. Daam is a
             general-audience utility and is not directed at minors under 18 years of age.
           </p>
         </section>
@@ -161,7 +174,12 @@ export default function PrivacyPage() {
           </h2>
           <div>
             <strong className="ink-primary font-semibold">For contact:</strong>{' '}
-            <span className="font-medium ink-primary">{/* TODO: Add contact email */}</span>
+            <a
+              href="mailto:support.daam@gmail.com"
+              className="font-medium ink-primary hover:underline"
+            >
+              support.daam@gmail.com
+            </a>
           </div>
           <div>
             <strong className="ink-primary font-semibold">Response Standard:</strong> Inquiries are

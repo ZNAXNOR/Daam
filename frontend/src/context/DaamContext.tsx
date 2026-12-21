@@ -12,8 +12,13 @@ import React, {
 import { usePathname, useRouter } from 'next/navigation';
 import {
   categories,
+  getOfferMeta,
   productsData,
   retailersConfig,
+  signInWithGoogle,
+  signOutGoogle,
+  syncUserProfile,
+  type GoogleAuthUser,
   type Product,
   type RetailerConfig,
   type ShoppingCategory,
@@ -23,11 +28,19 @@ import {
   DAAM_ACCENT_PALETTE,
   DAAM_STORAGE_KEY,
   DAAM_THEME_KEY,
-  DEFAULT_EXTENSION_INSTALLED,
   DEFAULT_LOCATIONS,
   DEFAULT_PROFILE,
+  USER_CLASSIFICATIONS,
+  formatJoinedSince,
   type SavedLocation,
+  type UserClassification,
 } from '@/lib/config';
+import {
+  detectDaamExtension,
+  isExtensionGateBypassed,
+  isGatedRoute,
+  isPublicRoute,
+} from '@/lib/extension';
 import {
   copyToClipboardSafe,
   formatINR,
@@ -36,7 +49,7 @@ import {
   productMatchesCategory,
   productSearchHaystack,
 } from '@/lib/format';
-import { buildRoundedQrSvg } from '@/lib/qr';
+import { buildProfilePassUrl, buildRoundedQrSvg } from '@/lib/qr';
 
 export type ThemeMode = 'light' | 'dark';
 export type SortMode = 'price-asc' | 'price-desc' | 'stores-desc' | 'name-asc';
@@ -53,6 +66,10 @@ export interface ProfileState {
   name: string;
   handle: string;
   bio: string;
+  classification: UserClassification;
+  joinedSince: string;
+  googleEmail: string;
+  emailUpdatesOptIn: boolean;
   accentIndex: number;
   avatarDataUrl: string;
   presetInitials: string;
@@ -95,13 +112,21 @@ interface DaamContextValue {
 
   // Extension & Onboarding
   extensionInstalled: boolean;
+  extensionChecked: boolean;
+  extensionBypassed: boolean;
   hasVisitedBefore: boolean;
   isOnboardingOpen: boolean;
   onboardingMode: OnboardingMode;
-  onboardingStage: 1 | 2 | 3;
+  onboardingStage: 1 | 2 | 3 | 4;
   openWelcomeFlow: (mode?: OnboardingMode) => void;
   handleOnboardingContinue: () => void;
   installExtensionInOnboarding: () => void;
+  completeProfileOnboarding: (input: {
+    name: string;
+    handle: string;
+    bio: string;
+    classification: UserClassification;
+  }) => void;
   installExtensionFromWelcome: () => void;
   completeOnboarding: () => void;
 
@@ -148,7 +173,16 @@ interface DaamContextValue {
 
   // Profile & QR
   profile: ProfileState;
-  updateProfile: (updates: { name: string; handle: string; bio: string }) => void;
+  isGoogleSigningIn: boolean;
+  connectGoogleAccount: () => Promise<GoogleAuthUser | null>;
+  disconnectGoogleAccount: () => Promise<void>;
+  toggleEmailUpdatesOptIn: () => void;
+  updateProfile: (updates: {
+    name: string;
+    handle: string;
+    bio: string;
+    classification?: UserClassification;
+  }) => void;
   setProfileAccent: (index: number) => void;
   setAvatarDataUrl: (dataUrl: string) => void;
   selectPresetAvatar: (initials: string, bg: string) => void;
@@ -357,11 +391,14 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
   const [previousRoute, setPreviousRoute] = useState<'/' | '/results'>('/');
   const [activeDropdown, setActiveDropdown] = useState<DropdownId>('none');
 
-  const [extensionInstalled, setExtensionInstalled] = useState<boolean>(DEFAULT_EXTENSION_INSTALLED);
+  const [extensionBypassed] = useState<boolean>(() => isExtensionGateBypassed());
+  const [extensionInstalled, setExtensionInstalled] = useState<boolean>(false);
+  const [extensionChecked, setExtensionChecked] = useState<boolean>(false);
+  const [appOrigin, setAppOrigin] = useState<string>('https://daam.shop');
   const [hasVisitedBefore, setHasVisitedBefore] = useState<boolean>(false);
   const [isOnboardingOpen, setIsOnboardingOpen] = useState<boolean>(false);
   const [onboardingMode, setOnboardingMode] = useState<OnboardingMode>('first-time');
-  const [onboardingStage, setOnboardingStage] = useState<1 | 2 | 3>(1);
+  const [onboardingStage, setOnboardingStage] = useState<1 | 2 | 3 | 4>(1);
 
   const [cart, setCart] = useState<Record<string, number>>({});
   const [cartPulseTick, setCartPulseTick] = useState<number>(0);
@@ -369,6 +406,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
   const [connectedSources, setConnectedSources] = useState<Record<string, boolean>>(createDefaultSources);
 
   const [profile, setProfile] = useState<ProfileState>(DEFAULT_PROFILE);
+  const [isGoogleSigningIn, setIsGoogleSigningIn] = useState<boolean>(false);
   const [locations, setLocations] = useState<SavedLocation[]>(DEFAULT_LOCATIONS);
   const [locIndex, setLocIndex] = useState<number>(0);
 
@@ -491,10 +529,24 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
 
       if (saved.profile && typeof saved.profile === 'object') {
         const p = saved.profile as Record<string, unknown>;
+        const rawClass = p.classification;
+        const validClass = USER_CLASSIFICATIONS.includes(rawClass as UserClassification)
+          ? (rawClass as UserClassification)
+          : undefined;
         setProfile((prev) => ({
           name: typeof p.name === 'string' && p.name.trim() ? p.name.slice(0, 300) : prev.name,
           handle: typeof p.handle === 'string' && p.handle.trim() ? p.handle.slice(0, 300) : prev.handle,
-          bio: typeof p.bio === 'string' && p.bio.trim() ? p.bio.slice(0, 300) : prev.bio,
+          bio: typeof p.bio === 'string' ? p.bio.slice(0, 300) : prev.bio,
+          classification: validClass ?? prev.classification,
+          joinedSince:
+            typeof p.joinedSince === 'string' && p.joinedSince.trim()
+              ? p.joinedSince.slice(0, 60)
+              : prev.joinedSince,
+          googleEmail: typeof p.googleEmail === 'string' ? p.googleEmail.slice(0, 120) : prev.googleEmail,
+          emailUpdatesOptIn:
+            typeof p.emailUpdatesOptIn === 'boolean'
+              ? p.emailUpdatesOptIn
+              : prev.emailUpdatesOptIn,
           presetInitials:
             typeof p.presetInitials === 'string' && p.presetInitials.trim()
               ? p.presetInitials.slice(0, 300)
@@ -567,9 +619,10 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
         );
       }
 
-      // Only respect persisted `extensionInstalled: false` when the default config gate is enforced.
-      if (!DEFAULT_EXTENSION_INSTALLED && typeof saved.extensionInstalled === 'boolean') {
-        setExtensionInstalled(saved.extensionInstalled);
+      // Only trust persisted extension state written under strict gate (version >= 6) so legacy v5 defaults do not bypass.
+      const savedVersion = typeof saved.version === 'number' ? saved.version : 0;
+      if (savedVersion >= 6 && typeof saved.strictExtensionInstalled === 'boolean') {
+        setExtensionInstalled(saved.strictExtensionInstalled);
       }
       if (typeof saved.hasVisitedBefore === 'boolean') {
         setHasVisitedBefore(saved.hasVisitedBefore);
@@ -582,6 +635,10 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
       }
     }
 
+    if (typeof window !== 'undefined' && window.location?.origin) {
+      setAppOrigin(window.location.origin);
+    }
+
     // Apply document theme (also covers inline script sync).
     const domTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : initialTheme;
     setTheme(domTheme);
@@ -590,12 +647,28 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     setHydrated(true);
   }, [applyThemeToDom]);
 
+  // Run real WXT extension detection (DOM attribute or postMessage handshake) once hydrated.
+  useEffect(() => {
+    if (!hydrated) return;
+    let active = true;
+    void detectDaamExtension().then((result) => {
+      if (!active) return;
+      if (result.installed) {
+        setExtensionInstalled(true);
+      }
+      setExtensionChecked(true);
+    });
+    return () => {
+      active = false;
+    };
+  }, [hydrated]);
+
   // Persist app state whenever client state changes post-hydration.
   useEffect(() => {
     if (!hydrated) return;
     try {
       const payload = {
-        version: 5,
+        version: 6,
         theme,
         cart,
         wishlist: [...wishlist],
@@ -603,7 +676,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
         locations,
         activeLocation: locIndex,
         sources: connectedSources,
-        extensionInstalled,
+        strictExtensionInstalled: extensionInstalled,
         hasVisitedBefore,
         autoLocationEnabled,
         autoLocationAsked,
@@ -794,21 +867,42 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     }
   }, [autoLocationAsked, autoLocationEnabled, startContinuousLocationWatch]);
 
-  // Trigger extension gate / auto-location only after persisted state has flushed into React state.
+  // Enforce strict extension gate on main shopping routes (/, /results, /cart, /profile).
+  // Public routes (/welcome, /feedback, /about, /data, /privacy, /terms, /product/[id], /u/[handle]) stay accessible.
   useEffect(() => {
-    if (!hydrated || autoLocInitializedRef.current) return;
-    autoLocInitializedRef.current = true;
+    if (!hydrated || !extensionChecked) return;
 
-    const publicPaths = ['/welcome', '/feedback', '/about', '/privacy', '/data'];
-    if (extensionInstalled) {
-      void initializePersistentAutoLocation();
-    } else if (!publicPaths.includes(pathname)) {
-      if (pathname !== '/') router.replace('/');
-      setOnboardingMode(hasVisitedBefore ? 'repeater' : 'first-time');
-      setOnboardingStage(1);
-      setIsOnboardingOpen(true);
+    const canAccessApp = extensionInstalled || extensionBypassed;
+    if (canAccessApp) {
+      if (!autoLocInitializedRef.current && !isPublicRoute(pathname)) {
+        autoLocInitializedRef.current = true;
+        void initializePersistentAutoLocation();
+      }
+      return;
     }
-  }, [hydrated, extensionInstalled, hasVisitedBefore, initializePersistentAutoLocation, pathname, router]);
+
+    if (isGatedRoute(pathname)) {
+      if (pathname !== '/') router.replace('/');
+      if (!isOnboardingOpen) {
+        setOnboardingMode(hasVisitedBefore ? 'repeater' : 'first-time');
+        setOnboardingStage(1);
+        setIsOnboardingOpen(true);
+      }
+    } else if (isOnboardingOpen) {
+      // Never block public or 404 routes with the onboarding lock overlay.
+      setIsOnboardingOpen(false);
+    }
+  }, [
+    hydrated,
+    extensionChecked,
+    extensionInstalled,
+    extensionBypassed,
+    hasVisitedBefore,
+    initializePersistentAutoLocation,
+    isOnboardingOpen,
+    pathname,
+    router,
+  ]);
 
   // Re-attach watcher when tab becomes visible.
   useEffect(() => {
@@ -874,7 +968,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
   );
 
   const completeOnboarding = useCallback(() => {
-    if (!extensionInstalled) {
+    if (!extensionInstalled && !extensionBypassed) {
       setIsOnboardingOpen(true);
       setOnboardingStage(2);
       showToast('Install Daam before entering the shopping engine');
@@ -883,7 +977,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     setHasVisitedBefore(true);
     setIsOnboardingOpen(false);
     void initializePersistentAutoLocation();
-  }, [extensionInstalled, initializePersistentAutoLocation, showToast]);
+  }, [extensionBypassed, extensionInstalled, initializePersistentAutoLocation, showToast]);
 
   const handleOnboardingContinue = useCallback(() => {
     if (onboardingMode === 'repeater') {
@@ -898,10 +992,56 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
 
   const installExtensionInOnboarding = useCallback(() => {
     setExtensionInstalled(true);
-    setHasVisitedBefore(true);
+    // Advance to Stage 3: identity & classification onboarding before entering the homepage.
     setOnboardingStage(3);
     showToast('Daam extension installed');
   }, [showToast]);
+
+  const completeProfileOnboarding = useCallback(
+    (input: {
+      name: string;
+      handle: string;
+      bio: string;
+      classification: UserClassification;
+    }) => {
+      const cleanName = input.name.trim();
+      const rawHandle = input.handle.trim().replace(/^@+/, '').toLowerCase().replace(/[^a-z0-9._-]/g, '');
+      const formattedHandle = `@${rawHandle || 'shopper'}`;
+      const cleanBio = input.bio.trim();
+      const joinedSince = formatJoinedSince(new Date());
+      const initials =
+        cleanName
+          .split(/\s+/)
+          .map((s) => s[0])
+          .join('')
+          .slice(0, 2)
+          .toUpperCase() || 'DA';
+
+      setProfile((prev) => ({
+        ...prev,
+        name: cleanName || prev.name,
+        handle: formattedHandle,
+        bio: cleanBio,
+        classification: input.classification,
+        joinedSince,
+        presetInitials: prev.avatarDataUrl ? prev.presetInitials : initials,
+      }));
+      setHasVisitedBefore(true);
+      void syncUserProfile({
+        name: cleanName || 'Daam Shopper',
+        handle: formattedHandle,
+        bio: cleanBio,
+        classification: input.classification,
+        joinedSince,
+        accentIndex: profile.accentIndex,
+        googleEmail: profile.googleEmail || null,
+        emailUpdatesOptIn: profile.emailUpdatesOptIn,
+      });
+      setOnboardingStage(4);
+      showToast(`Profile ready (${formattedHandle})`);
+    },
+    [profile.accentIndex, profile.emailUpdatesOptIn, profile.googleEmail, showToast],
+  );
 
   const installExtensionFromWelcome = useCallback(() => {
     setExtensionInstalled(true);
@@ -1008,8 +1148,10 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
         )
         .map((store) => {
           const price = getProductStorePrice(product, store) ?? 0;
+          const meta = getOfferMeta(product, store);
           return {
             ...store,
+            ...meta,
             price,
             formattedPrice: formatINR(price),
           };
@@ -1021,7 +1163,8 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     return scopeProducts
       .map((p) => {
         const offers = getAvailableStoreOffers(p);
-        const prices = offers.map((o) => o.price);
+        const inStockPrices = offers.filter((o) => o.inStock).map((o) => o.price);
+        const prices = inStockPrices.length ? inStockPrices : offers.map((o) => o.price);
         return {
           ...p,
           _offers: offers,
@@ -1166,29 +1309,125 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
 
   // Profile & QR
   const updateProfile = useCallback(
-    (updates: { name: string; handle: string; bio: string }) => {
+    (updates: {
+      name: string;
+      handle: string;
+      bio: string;
+      classification?: UserClassification;
+    }) => {
       const nameVal = updates.name.trim() || 'Guest';
-      let handleVal = updates.handle.trim() || '@guest';
-      if (!handleVal.startsWith('@')) handleVal = '@' + handleVal;
-      handleVal = handleVal.toLowerCase().replace(/\s+/g, '');
-      setProfile((prev) => ({
-        ...prev,
-        name: nameVal,
-        handle: handleVal,
-        bio: updates.bio.trim() || prev.bio,
-        presetInitials: prev.avatarDataUrl
-          ? prev.presetInitials
-          : nameVal
-              .split(' ')
-              .map((s) => s[0])
-              .join('')
-              .slice(0, 2)
-              .toUpperCase() || 'DA',
-      }));
+      let handleVal = updates.handle
+        .trim()
+        .replace(/^@+/, '')
+        .toLowerCase()
+        .replace(/[^a-z0-9._-]/g, '');
+      handleVal = `@${handleVal || 'guest'}`;
+      setProfile((prev) => {
+        const next: ProfileState = {
+          ...prev,
+          name: nameVal,
+          handle: handleVal,
+          bio: updates.bio.trim(),
+          classification: updates.classification ?? prev.classification,
+          presetInitials: prev.avatarDataUrl
+            ? prev.presetInitials
+            : nameVal
+                .split(/\s+/)
+                .map((s) => s[0])
+                .join('')
+                .slice(0, 2)
+                .toUpperCase() || 'DA',
+        };
+        void syncUserProfile({
+          name: next.name,
+          handle: next.handle,
+          bio: next.bio,
+          classification: next.classification,
+          joinedSince: next.joinedSince,
+          accentIndex: next.accentIndex,
+          googleEmail: next.googleEmail || null,
+          emailUpdatesOptIn: next.emailUpdatesOptIn,
+        });
+        return next;
+      });
       showToast(`Profile updated (${handleVal})`);
     },
     [showToast],
   );
+
+  const connectGoogleAccount = useCallback(async (): Promise<GoogleAuthUser | null> => {
+    setIsGoogleSigningIn(true);
+    try {
+      const user = await signInWithGoogle();
+      setProfile((prev) => {
+        const next: ProfileState = {
+          ...prev,
+          googleEmail: user.email,
+          avatarDataUrl: user.avatarUrl || prev.avatarDataUrl,
+        };
+        void syncUserProfile({
+          name: next.name,
+          handle: next.handle,
+          bio: next.bio,
+          classification: next.classification,
+          joinedSince: next.joinedSince,
+          accentIndex: next.accentIndex,
+          googleEmail: next.googleEmail,
+          emailUpdatesOptIn: next.emailUpdatesOptIn,
+        });
+        return next;
+      });
+      showToast(`Connected ${user.email}`);
+      return user;
+    } catch {
+      showToast('Google sign-in failed. Please try again.');
+      return null;
+    } finally {
+      setIsGoogleSigningIn(false);
+    }
+  }, [showToast]);
+
+  const disconnectGoogleAccount = useCallback(async () => {
+    await signOutGoogle();
+    setProfile((prev) => {
+      const next: ProfileState = {
+        ...prev,
+        googleEmail: '',
+        emailUpdatesOptIn: false,
+      };
+      void syncUserProfile({
+        name: next.name,
+        handle: next.handle,
+        bio: next.bio,
+        classification: next.classification,
+        joinedSince: next.joinedSince,
+        accentIndex: next.accentIndex,
+        googleEmail: null,
+        emailUpdatesOptIn: false,
+      });
+      return next;
+    });
+    showToast('Signed out of Google');
+  }, [showToast]);
+
+  const toggleEmailUpdatesOptIn = useCallback(() => {
+    setProfile((prev) => {
+      const optIn = !prev.emailUpdatesOptIn;
+      const next: ProfileState = { ...prev, emailUpdatesOptIn: optIn };
+      void syncUserProfile({
+        name: next.name,
+        handle: next.handle,
+        bio: next.bio,
+        classification: next.classification,
+        joinedSince: next.joinedSince,
+        accentIndex: next.accentIndex,
+        googleEmail: next.googleEmail || null,
+        emailUpdatesOptIn: optIn,
+      });
+      showToast(optIn ? 'Email updates enabled' : 'Email updates turned off');
+      return next;
+    });
+  }, [showToast]);
 
   const setProfileAccent = useCallback((index: number) => {
     const safeIdx = Math.max(0, Math.min(3, Number(index) || 0));
@@ -1246,8 +1485,14 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
 
   const profileQrPayload = useMemo(
     () =>
-      `DAAM PASS\nName: ${profile.name}\nHandle: ${profile.handle}\nBio: ${profile.bio}\nStores: ${enabledStoresCount}/${retailersConfig.length}\nSaved: ${wishlist.size}\nCart: ${cartStats.totalUnits}`,
-    [cartStats.totalUnits, enabledStoresCount, profile.bio, profile.handle, profile.name, wishlist.size],
+      buildProfilePassUrl(appOrigin, {
+        handle: profile.handle,
+        name: profile.name,
+        bio: profile.bio,
+        joinedSince: profile.joinedSince,
+        classification: profile.classification,
+      }),
+    [appOrigin, profile.bio, profile.classification, profile.handle, profile.joinedSince, profile.name],
   );
 
   const profileQrSvg = useMemo(
@@ -1287,7 +1532,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
 
   const copyProfileQrText = useCallback(async () => {
     const ok = await copyToClipboardSafe(profileQrPayload);
-    showToast(ok ? 'Profile card copied' : 'Could not copy to clipboard');
+    showToast(ok ? 'Profile pass link copied' : 'Could not copy to clipboard');
   }, [profileQrPayload, showToast]);
 
   // Locations
@@ -1471,6 +1716,8 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     setActiveDropdown,
     closeAllDropdowns,
     extensionInstalled,
+    extensionChecked,
+    extensionBypassed,
     hasVisitedBefore,
     isOnboardingOpen,
     onboardingMode,
@@ -1478,6 +1725,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     openWelcomeFlow,
     handleOnboardingContinue,
     installExtensionInOnboarding,
+    completeProfileOnboarding,
     installExtensionFromWelcome,
     completeOnboarding,
     activeShoppingCategory,
@@ -1516,6 +1764,10 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     enabledStoresCount,
     toggleShoppingSource,
     profile,
+    isGoogleSigningIn,
+    connectGoogleAccount,
+    disconnectGoogleAccount,
+    toggleEmailUpdatesOptIn,
     updateProfile,
     setProfileAccent,
     setAvatarDataUrl,

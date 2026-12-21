@@ -1,12 +1,13 @@
 'use client';
 
-import { Suspense, useEffect, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useState } from 'react';
 import Link from 'next/link';
 import { useSearchParams } from 'next/navigation';
-import { retailersConfig } from '@/lib/api';
+import { retailersConfig, searchProducts } from '@/lib/api';
 import { formatINR } from '@/lib/format';
 import { useDaam, type SortMode } from '@/context/DaamContext';
 import { ProductArtwork } from '@/components/ProductArtwork';
+import { ResultsGridSkeleton, RetryErrorBanner } from '@/components/AsyncStates';
 
 const SORT_OPTIONS: readonly { mode: SortMode; label: string }[] = [
   { mode: 'price-asc', label: 'Lowest price first' },
@@ -50,9 +51,23 @@ function ResultsContent() {
 
   const [draftMin, setDraftMin] = useState(String(minPriceFilter));
   const [draftMax, setDraftMax] = useState(String(maxPriceFilter));
+  const [isLoadingResults, setIsLoadingResults] = useState(false);
+  const [resultsError, setResultsError] = useState<string | null>(null);
 
   const queryParam = searchParams.get('q') ?? '';
   const categoryParam = searchParams.get('category');
+
+  const retrySearch = useCallback(async () => {
+    setIsLoadingResults(true);
+    setResultsError(null);
+    try {
+      await searchProducts({ query: queryParam, category: activeShoppingCategory });
+    } catch {
+      setResultsError('Unable to load search results. Please try again.');
+    } finally {
+      setIsLoadingResults(false);
+    }
+  }, [activeShoppingCategory, queryParam]);
 
   useEffect(() => {
     if (queryParam || categoryParam) {
@@ -335,6 +350,13 @@ function ResultsContent() {
             </div>
           </div>
 
+          {resultsError && (
+            <RetryErrorBanner message={resultsError} onRetry={() => void retrySearch()} />
+          )}
+
+          {isLoadingResults ? (
+            <ResultsGridSkeleton count={8} />
+          ) : (
           <div
             id="products-grid"
             className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-4 gap-5"
@@ -473,6 +495,7 @@ function ResultsContent() {
               })
             )}
           </div>
+          )}
         </section>
       </div>
     </main>

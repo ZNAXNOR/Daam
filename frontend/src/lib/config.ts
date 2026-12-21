@@ -1,17 +1,22 @@
 /**
- * Central frontend configuration flags & visual constants for Daam.
+ * Central frontend configuration constants for Daam.
+ *
+ * Extension gating is controlled by real detection in `src/lib/extension.ts`
+ * with a single dev-only override via `NEXT_PUBLIC_BYPASS_EXTENSION_GATE=true`.
  */
-
-/**
- * Single toggle controlling the Chrome extension onboarding gate.
- * Keep `true` so web search, results, cart, and profile work immediately during testing.
- * Set to `false` to enforce the 1st-timer extension install modal gate on load.
- */
-export const DEFAULT_EXTENSION_INSTALLED = true;
 
 export const DAAM_STORAGE_KEY = 'daam-app-state-v5';
 export const DAAM_THEME_KEY = 'daam-theme';
 export const DAAM_FEEDBACK_KEY = 'daam-feedback';
+
+export const USER_CLASSIFICATIONS = [
+  'Everyday Essentials',
+  'Tech & Gadgets',
+  'Health & Pharma',
+  'All-Round Deal Hunter',
+] as const;
+
+export type UserClassification = (typeof USER_CLASSIFICATIONS)[number];
 
 export interface AccentPaletteItem {
   light: string;
@@ -54,10 +59,18 @@ export const POPULAR_SEARCH_CHIPS: readonly string[] = [
   'Aashirvaad Atta',
 ] as const;
 
+export function formatJoinedSince(date: Date = new Date()): string {
+  return date.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+}
+
 export const DEFAULT_PROFILE = {
   name: 'Aarav Mehta',
   handle: '@aarav.mehta',
   bio: 'Hunting the cleanest tech & everyday deals across stores.',
+  classification: 'All-Round Deal Hunter' as UserClassification,
+  joinedSince: 'December 2026',
+  googleEmail: '',
+  emailUpdatesOptIn: false,
   accentIndex: 0,
   avatarDataUrl: '',
   presetInitials: 'AM',
@@ -91,4 +104,3 @@ export const DEFAULT_LOCATIONS: SavedLocation[] = [
     isAuto: false,
   },
 ];
-

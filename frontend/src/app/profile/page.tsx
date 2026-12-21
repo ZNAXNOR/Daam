@@ -3,9 +3,24 @@
 import React, { useMemo, useState } from 'react';
 import Link from 'next/link';
 import { productsData, retailersConfig } from '@/lib/api';
-import { DAAM_ACCENT_PALETTE } from '@/lib/config';
+import {
+  DAAM_ACCENT_PALETTE,
+  USER_CLASSIFICATIONS,
+  type UserClassification,
+} from '@/lib/config';
 import { useDaam } from '@/context/DaamContext';
 import { ProductArtwork } from '@/components/ProductArtwork';
+import { GoogleMark } from '@/components/GoogleMark';
+import { useUsernameAvailability } from '@/hooks/useUsernameAvailability';
+
+function sanitizeHandleInput(raw: string): string {
+  const cleaned = raw
+    .replace(/^@+/, '')
+    .toLowerCase()
+    .replace(/\s+/g, '')
+    .replace(/[^a-z0-9._-]/g, '');
+  return cleaned ? `@${cleaned}` : '';
+}
 
 const SWATCH_COLORS = ['#0c0d10', '#2563eb', '#059669', '#d97706'] as const;
 
@@ -13,6 +28,10 @@ export default function ProfilePage() {
   const {
     previousRoute,
     profile,
+    isGoogleSigningIn,
+    connectGoogleAccount,
+    disconnectGoogleAccount,
+    toggleEmailUpdatesOptIn,
     updateProfile,
     setProfileAccent,
     profileQrSvg,
@@ -41,6 +60,9 @@ export default function ProfilePage() {
   const [draftName, setDraftName] = useState(profile.name);
   const [draftHandle, setDraftHandle] = useState(profile.handle);
   const [draftBio, setDraftBio] = useState(profile.bio);
+  const [draftClassification, setDraftClassification] = useState<UserClassification>(
+    profile.classification,
+  );
 
   const backLabel = previousRoute === '/results' ? 'Back to Search Results' : 'Back to Home';
   const activeAccent = DAAM_ACCENT_PALETTE[profile.accentIndex] || DAAM_ACCENT_PALETTE[0];
@@ -55,13 +77,32 @@ export default function ProfilePage() {
       setDraftName(profile.name);
       setDraftHandle(profile.handle);
       setDraftBio(profile.bio);
+      setDraftClassification(profile.classification);
     }
     setIsEditing((prev) => !prev);
   };
 
+  const handleCheck = useUsernameAvailability(draftHandle, {
+    currentHandle: profile.handle,
+    enabled: isEditing,
+  });
+
+  const canSaveProfile =
+    draftName.trim().length > 0 &&
+    draftHandle.replace(/^@+/, '').trim().length >= 2 &&
+    handleCheck.status !== 'checking' &&
+    handleCheck.status !== 'taken' &&
+    handleCheck.status !== 'invalid';
+
   const handleSaveProfile = (e: React.FormEvent) => {
     e.preventDefault();
-    updateProfile({ name: draftName, handle: draftHandle, bio: draftBio });
+    if (!canSaveProfile) return;
+    updateProfile({
+      name: draftName,
+      handle: draftHandle,
+      bio: draftBio,
+      classification: draftClassification,
+    });
     setIsEditing(false);
   };
 
@@ -150,12 +191,20 @@ export default function ProfilePage() {
               <p id="profile-user-handle" className="text-[13px] font-medium ink-secondary mt-0.5">
                 {profile.handle}
               </p>
-              <p
-                id="profile-user-bio"
-                className="text-[13px] ink-secondary font-normal mt-2 leading-relaxed"
-              >
-                {profile.bio}
-              </p>
+              <div className="flex flex-wrap items-center gap-2 mt-1.5">
+                <span className="subtle-glass rounded-full px-2.5 py-0.5 text-[10.5px] font-medium ink-secondary">
+                  {profile.classification}
+                </span>
+                <span className="text-[11px] ink-muted">Joined since {profile.joinedSince}</span>
+              </div>
+              {profile.bio && (
+                <p
+                  id="profile-user-bio"
+                  className="text-[13px] ink-secondary font-normal mt-2 leading-relaxed"
+                >
+                  {profile.bio}
+                </p>
+              )}
             </div>
 
             {/* Inline Edit Form */}
@@ -185,9 +234,22 @@ export default function ProfilePage() {
                     id="input-profile-handle"
                     type="text"
                     value={draftHandle}
-                    onChange={(e) => setDraftHandle(e.target.value)}
+                    onChange={(e) => setDraftHandle(sanitizeHandleInput(e.target.value))}
                     className="w-full h-[38px] px-4 rounded-full subtle-glass text-[13px] font-medium ink-primary focus:outline-none"
                   />
+                  {handleCheck.status !== 'idle' && (
+                    <p
+                      className={`text-[11px] font-medium mt-1 px-2 ${
+                        handleCheck.status === 'taken' || handleCheck.status === 'invalid'
+                          ? 'text-rose-500'
+                          : handleCheck.status === 'available'
+                            ? 'text-[#16a34a]'
+                            : 'ink-muted'
+                      }`}
+                    >
+                      {handleCheck.message}
+                    </p>
+                  )}
                 </div>
                 <div>
                   <label className="block text-[11.5px] font-medium ink-secondary mb-1">Bio</label>
@@ -199,6 +261,25 @@ export default function ProfilePage() {
                     className="w-full h-[38px] px-4 rounded-full subtle-glass text-[13px] font-medium ink-primary focus:outline-none"
                   />
                 </div>
+                <div>
+                  <span className="block text-[11.5px] font-medium ink-secondary mb-1.5">
+                    Classification
+                  </span>
+                  <div className="flex flex-wrap gap-1.5">
+                    {USER_CLASSIFICATIONS.map((option) => (
+                      <button
+                        key={option}
+                        type="button"
+                        onClick={() => setDraftClassification(option)}
+                        className={`h-[30px] px-3 text-[11px] ${
+                          draftClassification === option ? 'btn-dark-pill' : 'btn-light-pill'
+                        }`}
+                      >
+                        {option}
+                      </button>
+                    ))}
+                  </div>
+                </div>
                 <div className="flex items-center justify-end gap-2 pt-1">
                   <button
                     type="button"
@@ -207,12 +288,67 @@ export default function ProfilePage() {
                   >
                     Cancel
                   </button>
-                  <button type="submit" className="btn-dark-pill h-[34px] px-4 text-[12px]">
+                  <button
+                    type="submit"
+                    disabled={!canSaveProfile}
+                    aria-disabled={!canSaveProfile}
+                    className={`btn-dark-pill h-[34px] px-4 text-[12px] ${
+                      !canSaveProfile ? 'opacity-50 !cursor-not-allowed' : ''
+                    }`}
+                  >
                     Save
                   </button>
                 </div>
               </form>
             )}
+
+            {/* Optional Google Sign-In & Opt-In Email Updates */}
+            <div className="mt-4">
+              {profile.googleEmail ? (
+                <div className="p-3.5 rounded-[20px] subtle-glass space-y-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <GoogleMark className="w-3.5 h-3.5 ink-primary shrink-0" />
+                      <span className="text-[12px] font-semibold ink-primary truncate">
+                        {profile.googleEmail}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => void disconnectGoogleAccount()}
+                      className="btn-light-pill h-[26px] px-2.5 text-[11px] font-medium shrink-0 hover:text-rose-500"
+                    >
+                      Sign out
+                    </button>
+                  </div>
+                  <div className="flex items-center justify-between gap-3 pt-2.5 border-t hairline-border">
+                    <span className="text-[11.5px] ink-secondary leading-snug">
+                      Email me product &amp; price updates
+                    </span>
+                    <button
+                      type="button"
+                      role="switch"
+                      aria-checked={profile.emailUpdatesOptIn}
+                      aria-label="Email me product and price updates"
+                      onClick={toggleEmailUpdatesOptIn}
+                      className="pill-switch"
+                    >
+                      <span className="pill-switch-thumb" />
+                    </button>
+                  </div>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  disabled={isGoogleSigningIn}
+                  onClick={() => void connectGoogleAccount()}
+                  className="btn-light-pill w-full h-[38px] text-[12.5px] font-semibold"
+                >
+                  <GoogleMark className="w-3.5 h-3.5 ink-primary shrink-0" />
+                  <span>{isGoogleSigningIn ? 'Connecting...' : 'Continue with Google'}</span>
+                </button>
+              )}
+            </div>
 
             {/* Aesthetic Theme- & Accent-Adaptive Vector QR Card */}
             <div className="mt-4 p-4 rounded-[22px] subtle-glass">
@@ -279,7 +415,7 @@ export default function ProfilePage() {
                   onClick={() => void copyProfileQrText()}
                   className="btn-light-pill flex-1 h-[32px] text-[11.5px] font-medium"
                 >
-                  Copy Card
+                  Copy Link
                 </button>
               </div>
             </div>
