@@ -1,10 +1,16 @@
 import type { ProductIngestItem, ProductPayload } from "@daam/contracts";
 import type bundledSelectors from "../config/selectors.json";
+import {
+	captureScopedDomHtml,
+	sanitizeTextForSnapshot,
+	sanitizeUrlForSnapshot,
+} from "./domPruner";
+import { sendRuntimeMessage } from "./messaging";
 
 type AmazonSelectors = typeof bundledSelectors.amazon_in;
 type CardSource = "search" | "carousel";
 
-interface SnapshotMeta {
+export interface SnapshotMeta {
 	url: string;
 	issueId: string;
 	sessionId: string;
@@ -17,7 +23,7 @@ interface SnapshotMeta {
 	};
 }
 
-interface SnapshotError {
+export interface SnapshotError {
 	message: string;
 	stack?: string;
 }
@@ -29,23 +35,29 @@ interface SnapshotItem {
 	imageUrl?: string | null;
 }
 
-interface SnapshotDiagnostics {
+export interface SnapshotDiagnostics {
 	selectorHitCounts: Record<string, number>;
 	extractedCount: number;
 	totalUniqueAsins: number;
 	matchedCardCount: number;
 	missingFieldsCount: number;
+	truncated: boolean;
 	sampleExtractedItems: SnapshotItem[];
 	errors: SnapshotError[];
 }
 
-interface SnapshotRequest {
+export interface SnapshotRequest {
 	issueId: string;
 	sessionId: string;
 	meta: SnapshotMeta;
 	diagnostics: SnapshotDiagnostics;
 	domPrunedHtml: string;
 	missedCardsHtml: string;
+}
+
+interface ResolveRequest {
+	issueId: string;
+	sessionId: string;
 }
 
 type PdpInspection =
@@ -58,11 +70,17 @@ interface CardFields {
 }
 
 const SESSION_STORAGE_KEY = "daam:dev-snapshot-session";
-const COLLECTOR_URL = "http://127.0.0.1:4567";
-const REQUEST_TIMEOUT_MS = 2_000;
 const PRODUCT_LINK_SELECTOR = 'a[href*="/dp/"], a[href*="/gp/product/"]';
 const PRODUCT_PATH_PATTERN = /\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:[/?]|$)/i;
 const RUPEE_PRICE_PATTERN = /₹\s?[\d,]+(?:\.\d+)?/;
+const AMAZON_SNAPSHOT_SCOPE_SELECTORS = [
+	".s-main-slot",
+	'[data-testid="grid-deals-container"]',
+	"#gridItemRoot",
+	"#centerCol",
+	"#corePriceDisplay_desktop_feature_div",
+	"#buybox",
+];
 const sentSnapshotKeys = new Set<string>();
 const sentResolveIds = new Set<string>();
 const pendingResolveIds = new Set<string>();
@@ -70,7 +88,6 @@ const retryResolveIds = new Set<string>();
 const issueRequestQueues = new Map<string, Promise<void>>();
 const issueRequestVersions = new Map<string, number>();
 let memorySessionId: string | null = null;
-let collectorWarningLogged = false;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
@@ -131,75 +148,18 @@ export function getPageType(url: URL): string {
 }
 
 export function getIssueId(url: URL, pageType: string): string {
-	const route =
+	const fullRoute =
 		url.pathname
 			.split("/")
 			.filter(Boolean)
 			.map(normalizeSlug)
 			.join("-")
-			.slice(0, 120)
 			.replace(/-+$/g, "") || "home";
 	const hostname = url.hostname.replace(/^www\./i, "").replace(/\./g, "-");
-	return `${normalizeSlug(hostname)}__${route}__${normalizeSlug(pageType).slice(0, 40)}`;
-}
-
-export function pruneDom(element: Element): string {
-	const clone = element.cloneNode(true) as Element;
-	if (clone.matches("script, style, svg, noscript, iframe, link")) {
-		return "";
-	}
-	clone
-		.querySelectorAll("script, style, svg, noscript, iframe, link")
-		.forEach((node) => node.remove());
-
-	const ownerDocument = element.ownerDocument;
-	const commentWalker = ownerDocument.createTreeWalker(clone, NodeFilter.SHOW_COMMENT);
-	const comments: Comment[] = [];
-	let currentNode = commentWalker.nextNode();
-	while (currentNode) {
-		comments.push(currentNode as Comment);
-		currentNode = commentWalker.nextNode();
-	}
-	for (const comment of comments) {
-		comment.remove();
-	}
-
-	const allowedAttribute = (name: string): boolean =>
-		name === "id" ||
-		name === "class" ||
-		name === "href" ||
-		name === "src" ||
-		name === "alt" ||
-		name === "title" ||
-		name.startsWith("aria-") ||
-		name.startsWith("data-");
-	for (const node of [clone, ...clone.querySelectorAll("*")]) {
-		for (const attribute of [...node.attributes]) {
-			if (
-				!allowedAttribute(attribute.name) ||
-				/data:image\/[^;]+;base64,/i.test(attribute.value)
-			) {
-				node.removeAttribute(attribute.name);
-			}
-		}
-	}
-
-	const textWalker = ownerDocument.createTreeWalker(clone, NodeFilter.SHOW_TEXT);
-	let textNode = textWalker.nextNode();
-	while (textNode) {
-		const strippedText =
-			textNode.nodeValue?.replace(
-				/data:image\/[a-z0-9.+-]+;base64,[a-z0-9+/=]+/gi,
-				"[inline image removed]",
-			) ?? "";
-		if (strippedText.length > 120) {
-			textNode.nodeValue = `${strippedText.slice(0, 120)}…`;
-		} else {
-			textNode.nodeValue = strippedText;
-		}
-		textNode = textWalker.nextNode();
-	}
-	return clone.outerHTML;
+	const prefix = `${normalizeSlug(hostname)}__`;
+	const suffix = `__${normalizeSlug(pageType).slice(0, 40)}`;
+	const routeLimit = Math.max(1, 100 - prefix.length - suffix.length);
+	return `${prefix}${fullRoute.slice(0, routeLimit).replace(/-+$/g, "") || "home"}${suffix}`;
 }
 
 function countSelectorHits(selectors: unknown): Record<string, number> {
@@ -355,52 +315,29 @@ function getMissedCardContainers(extractedAsins: ReadonlySet<string>): Element[]
 function normalizeError(error: unknown): SnapshotError {
 	return error instanceof Error
 		? {
-				message: error.message || error.name || "Unknown error",
-				...(error.stack ? { stack: error.stack } : {}),
+				message: sanitizeTextForSnapshot(error.message || error.name || "Unknown error"),
+				...(error.stack ? { stack: sanitizeTextForSnapshot(error.stack) } : {}),
 			}
-		: { message: String(error) };
+		: { message: sanitizeTextForSnapshot(String(error)) };
 }
 
-function logCollectorUnavailable(): void {
-	if (!collectorWarningLogged) {
-		collectorWarningLogged = true;
-		console.debug("[Daam snapshot] Local collector is unavailable.");
-	}
-}
-
-function postJson(path: "/snapshot" | "/resolve", payload: unknown): Promise<boolean> {
-	let body: string;
-	try {
-		body = JSON.stringify(payload);
-	} catch {
-		logCollectorUnavailable();
-		return Promise.resolve(false);
-	}
-	const controller = new AbortController();
-	const timeout = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
-	return fetch(`${COLLECTOR_URL}${path}`, {
-		method: "POST",
-		headers: { "Content-Type": "application/json" },
-		body,
-		signal: controller.signal,
-	})
-		.then((response) => {
-			if (!response.ok) {
-				throw new Error(`Collector returned HTTP ${response.status}.`);
-			}
-			return true;
-		})
-		.catch(() => {
-			logCollectorUnavailable();
-			return false;
-		})
-		.finally(() => clearTimeout(timeout));
+function postJson(
+	path: "/snapshot" | "/resolve",
+	payload: SnapshotRequest | ResolveRequest,
+): Promise<boolean> {
+	const request =
+		path === "/snapshot" && "meta" in payload
+			? sendRuntimeMessage<boolean>({ type: "DEV_SNAPSHOT_SEND", payload })
+			: path === "/resolve" && !("meta" in payload)
+				? sendRuntimeMessage<boolean>({ type: "DEV_SNAPSHOT_RESOLVE", ...payload })
+				: Promise.resolve(false);
+	return request.catch(() => false);
 }
 
 function postIssueJson(
 	issueId: string,
 	path: "/snapshot" | "/resolve",
-	payload: unknown,
+	payload: SnapshotRequest | ResolveRequest,
 ): Promise<boolean> {
 	const previous = issueRequestQueues.get(issueId) ?? Promise.resolve();
 	const request = previous
@@ -408,10 +345,7 @@ function postIssueJson(
 			() => postJson(path, payload),
 			() => postJson(path, payload),
 		)
-		.catch(() => {
-			logCollectorUnavailable();
-			return false;
-		});
+		.catch(() => false);
 	const queue = request.then(
 		() => undefined,
 		() => undefined,
@@ -426,7 +360,7 @@ function postIssueJson(
 }
 
 function sendSnapshot(payload: SnapshotRequest): void {
-	const key = `${payload.issueId}:${payload.meta.failureReason}`;
+	const key = `${payload.issueId}::${payload.meta.failureReason}`;
 	if (sentSnapshotKeys.has(key)) {
 		return;
 	}
@@ -448,11 +382,6 @@ function sendResolve(issueId: string, sessionId: string): void {
 	pendingResolveIds.add(issueId);
 	const requestVersion = (issueRequestVersions.get(issueId) ?? 0) + 1;
 	issueRequestVersions.set(issueId, requestVersion);
-	for (const key of sentSnapshotKeys) {
-		if (key.startsWith(`${issueId}:`)) {
-			sentSnapshotKeys.delete(key);
-		}
-	}
 	void postIssueJson(issueId, "/resolve", { issueId, sessionId })
 		.then((success) => {
 			if (success && issueRequestVersions.get(issueId) === requestVersion) {
@@ -570,7 +499,9 @@ export class DevSnapshotTracker {
 	}
 
 	private recordError(error: unknown): void {
-		this.errors.push(normalizeError(error));
+		if (this.errors.length < 20) {
+			this.errors.push(normalizeError(error));
+		}
 		this.pendingRuntimeError = true;
 	}
 
@@ -582,11 +513,6 @@ export class DevSnapshotTracker {
 			return;
 		}
 		if (this.lastPageUrl !== null) {
-			for (const key of sentSnapshotKeys) {
-				if (key.startsWith(`${issueId}:`)) {
-					sentSnapshotKeys.delete(key);
-				}
-			}
 			sentResolveIds.delete(issueId);
 			issueRequestVersions.set(issueId, (issueRequestVersions.get(issueId) ?? 0) + 1);
 		}
@@ -621,21 +547,29 @@ export class DevSnapshotTracker {
 		const extractedAsins = new Set(this.extractedItems.keys());
 		const extractedCount = [...extractedAsins].filter((asin) => totalAsins.has(asin)).length;
 		const totalUniqueAsins = totalAsins.size;
-		const coverage = totalUniqueAsins > 0 ? extractedCount / totalUniqueAsins : 0;
 		const missingFieldsCount = [...this.matchedCards.values()].filter(
 			(fields) => !fields.hasTitle || !fields.hasPrice,
 		).length;
 		const matchedCardCount = this.matchedCards.size;
-		const missingFieldRatio = matchedCardCount > 0 ? missingFieldsCount / matchedCardCount : 0;
+		const counts = {
+			extractedCount,
+			totalUniqueAsins,
+			matchedCardCount,
+			missingFieldsCount,
+		};
 
-		void hadRuntimeError;
-		void coverage;
-		void matchedCardCount;
-		void missingFieldRatio;
-		if (
+		if (hadRuntimeError) {
+			this.capture("RUNTIME_EXCEPTION", counts);
+		} else if (totalUniqueAsins > 0 && extractedCount === 0) {
+			this.capture("ZERO_EXTRACTION", counts);
+		} else if (matchedCardCount > 0 && missingFieldsCount > 0) {
+			this.capture("PARTIAL_DATA_DROP", counts);
+		} else if (totalUniqueAsins > 0 && extractedCount < totalUniqueAsins) {
+			this.capture("LOW_COVERAGE", counts);
+		} else if (
 			totalUniqueAsins > 0 &&
-			coverage >= 0.6 &&
-			missingFieldRatio < 0.5 &&
+			extractedCount === totalUniqueAsins &&
+			missingFieldsCount === 0 &&
 			!hadRuntimeError
 		) {
 			this.errors.length = 0;
@@ -658,18 +592,21 @@ export class DevSnapshotTracker {
 		const extractedCount =
 			counts?.extractedCount ?? [...extractedAsins].filter((asin) => asins.has(asin)).length;
 		const totalUniqueAsins = counts?.totalUniqueAsins ?? asins.size;
-		const missedCardsHtml = getMissedCardContainers(extractedAsins)
-			.map((element) => pruneDom(element))
-			.join("\n");
+		const capture = captureScopedDomHtml({
+			scopeSelectors: AMAZON_SNAPSHOT_SCOPE_SELECTORS,
+			missedCardElements: getMissedCardContainers(extractedAsins).slice(0, 5),
+			maxBytes: 150 * 1024,
+		});
+		const safeFailureReason = sanitizeTextForSnapshot(failureReason, 300);
 		const payload: SnapshotRequest = {
 			issueId,
 			sessionId: getSessionId(),
 			meta: {
-				url: url.href,
+				url: sanitizeUrlForSnapshot(url.href),
 				issueId,
 				sessionId: getSessionId(),
 				pageType,
-				failureReason,
+				failureReason: safeFailureReason,
 				timestamp: Date.now(),
 				viewport: { width: window.innerWidth, height: window.innerHeight },
 			},
@@ -683,16 +620,19 @@ export class DevSnapshotTracker {
 					[...this.matchedCards.values()].filter(
 						(fields) => !fields.hasTitle || !fields.hasPrice,
 					).length,
+				truncated: capture.truncated,
 				sampleExtractedItems: [...this.extractedItems.values()].slice(0, 5).map((item) => ({
 					productId: item.productId,
-					title: item.title,
+					title: sanitizeTextForSnapshot(item.title),
 					dealPrice: item.dealPrice ?? null,
-					...(item.imageUrl ? { imageUrl: item.imageUrl } : {}),
+					...(item.imageUrl
+						? { imageUrl: sanitizeUrlForSnapshot(item.imageUrl) }
+						: {}),
 				})),
 				errors: [...this.errors],
 			},
-			domPrunedHtml: pruneDom(document.documentElement),
-			missedCardsHtml,
+			domPrunedHtml: capture.domPrunedHtml,
+			missedCardsHtml: capture.missedCardsHtml,
 		};
 		sendSnapshot(payload);
 	}

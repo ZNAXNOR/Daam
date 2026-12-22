@@ -1,17 +1,12 @@
 import {
 	BatchIngestResponseSchema,
+	type BatchTelemetry,
 	type MiniVerdict,
 	type ProductIngestItem,
+	ProductIngestItemSchema,
 } from "@daam/contracts";
-import {
-	extractAnchorFallbackCard,
-	extractCarouselCard,
-	extractSearchCard,
-	findAnchorFallbackCards,
-	type AmazonCarouselSelectors,
-	type AmazonSearchSelectors,
-} from "../extractors/amazonCards";
 import type { BatchIngestMessage } from "./messages";
+import type { CarouselSelectors, PlatformAdapter } from "./platformAdapter";
 import { logger } from "../logger";
 import { insertMiniBadge } from "../ui/components/MiniBadge";
 import { sendRuntimeMessage } from "../utils/messaging";
@@ -36,11 +31,13 @@ type IdleWindow = Window & {
 };
 
 interface BatchHarvesterOptions {
+	adapter: PlatformAdapter;
 	pageType: "listing" | "pdp";
+	enableCarousels?: boolean;
 	selectorDebugEnabled?: boolean;
-	searchSelectors?: AmazonSearchSelectors;
-	carouselSelectors?: AmazonCarouselSelectors;
 	mainProductId?: string | null;
+	selectorVersion: string;
+	isExcludedUrl: (url: string) => boolean;
 	onDevCardProcessed?: (
 		card: Element,
 		item: ProductIngestItem | null,
@@ -48,16 +45,23 @@ interface BatchHarvesterOptions {
 	) => void;
 	onDevCardError?: (card: Element, source: ExtractedCardSource, error: unknown) => void;
 	onDevExtractionCycleComplete?: () => void;
+	onDevDebugOverlayUpdate?: (
+		extractedCards: Element[],
+		failedCards: Element[],
+		capturedIds: Set<string>,
+	) => void;
+	onDevDebugOverlayClear?: () => void;
 }
-
-const PDP_PROTECTED_CARD_SELECTOR =
-	"#leftCol, #centerCol, #rightCol, #twister, #tp-inline-twister-dim-values-container, #buybox";
 
 export class BatchHarvester {
 	private readonly capturedAsins = new Set<string>();
 	private readonly cardsByAsin = new Map<string, Set<Element>>();
 	private readonly cachedVerdicts = new Map<string, MiniVerdict>();
 	private readonly pendingItems = new Map<string, ProductIngestItem>();
+	private readonly observedAsins = new Set<string>();
+	private readonly validAsins = new Set<string>();
+	private readonly matchedCards = new Set<Element>();
+	private readonly telemetryOnlySent = new Set<string>();
 	private readonly queue: HarvestCard[] = [];
 	private queuedElements = new WeakSet<Element>();
 	private readonly pendingAddedSubtrees = new Set<Element>();
@@ -70,7 +74,6 @@ export class BatchHarvester {
 	private isScrolling = false;
 	private badgeFrameScheduled = false;
 	private flushTimer: ReturnType<typeof setTimeout> | null = null;
-	private retryTimer: ReturnType<typeof setTimeout> | null = null;
 	private hydrationRetryTimer: ReturnType<typeof setTimeout> | null = null;
 	private scrollTimer: ReturnType<typeof setTimeout> | null = null;
 	private addedSubtreeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -94,10 +97,15 @@ export class BatchHarvester {
 		}
 	}
 
+	private getActiveCarouselSelectors(): CarouselSelectors | null {
+		const enabled = this.options.enableCarousels ?? this.options.pageType === "pdp";
+		return enabled ? this.options.adapter.getCarouselSelectors() : null;
+	}
+
 	start(): void {
 		if (this.options.pageType === "listing") {
 			this.scanSearch();
-			if (this.options.carouselSelectors) {
+			if (this.getActiveCarouselSelectors()) {
 				this.observeCarousels();
 			}
 		} else {
@@ -115,9 +123,7 @@ export class BatchHarvester {
 		}
 		if (!enabled) {
 			if (import.meta.env.DEV) {
-				void import("../dev/amazonSelectorDebug").then(({ clearAmazonSelectorDebug }) => {
-					clearAmazonSelectorDebug(document);
-				});
+				this.options.onDevDebugOverlayClear?.();
 			}
 			return;
 		}
@@ -130,7 +136,7 @@ export class BatchHarvester {
 				this.resetSearchState();
 			}
 			this.scanSearch();
-			if (this.options.carouselSelectors) {
+			if (this.getActiveCarouselSelectors()) {
 				this.observeCarousels();
 			}
 		}
@@ -141,6 +147,9 @@ export class BatchHarvester {
 			return;
 		}
 		this.capturedAsins.clear();
+		this.observedAsins.clear();
+		this.validAsins.clear();
+		this.matchedCards.clear();
 		this.cardsByAsin.clear();
 		this.queuedElements = new WeakSet<Element>();
 		this.queue.length = 0;
@@ -172,16 +181,20 @@ export class BatchHarvester {
 			if (import.meta.env.DEV) {
 				this.runDevCallback(() => this.options.onDevExtractionCycleComplete?.());
 			}
+			this.maybeSendBreakageTelemetry();
 		}, 120);
 	};
 
 	private scanSearch(): void {
-		const selectors = this.options.searchSelectors;
-		if (!selectors) {
+		const cardSelectors = this.options.adapter.getSearchCardSelectors();
+		if (cardSelectors.length === 0) {
 			return;
 		}
-		this.enqueueCards(document, selectors.card, "search");
-		for (const card of findAnchorFallbackCards(document, this.capturedAsins)) {
+		this.enqueueCards(document, cardSelectors, "search");
+		for (const card of this.options.adapter.findAnchorFallbackCards(
+			document,
+			this.capturedAsins,
+		)) {
 			this.enqueueCardElement(card, "search-anchor");
 		}
 		this.scheduleIdleWork();
@@ -191,6 +204,7 @@ export class BatchHarvester {
 				this.retryFailedCards();
 			}, 1_500);
 		}
+		this.maybeSendBreakageTelemetry();
 	}
 
 	teardown(): void {
@@ -210,10 +224,6 @@ export class BatchHarvester {
 			clearTimeout(this.flushTimer);
 			this.flushTimer = null;
 		}
-		if (this.retryTimer !== null) {
-			clearTimeout(this.retryTimer);
-			this.retryTimer = null;
-		}
 		if (this.hydrationRetryTimer !== null) {
 			clearTimeout(this.hydrationRetryTimer);
 			this.hydrationRetryTimer = null;
@@ -226,14 +236,12 @@ export class BatchHarvester {
 		this.carouselObserver = null;
 		window.removeEventListener("scroll", this.handleScroll);
 		if (import.meta.env.DEV) {
-			void import("../dev/amazonSelectorDebug").then(({ clearAmazonSelectorDebug }) => {
-				clearAmazonSelectorDebug(document);
-			});
+			this.options.onDevDebugOverlayClear?.();
 		}
 	}
 
 	private observeAddedNodes(): void {
-		const root = document.querySelector("#a-page") ?? document.body;
+		const root = document.body ?? document.documentElement;
 		if (!root) {
 			return;
 		}
@@ -276,6 +284,7 @@ export class BatchHarvester {
 					if (import.meta.env.DEV) {
 						this.runDevCallback(() => this.options.onDevExtractionCycleComplete?.());
 					}
+					this.maybeSendBreakageTelemetry();
 					return;
 				}
 				const pendingSubtrees = new Set(this.pendingAddedSubtrees);
@@ -296,11 +305,11 @@ export class BatchHarvester {
 					return true;
 				});
 				if (this.options.pageType === "listing") {
-					const selectors = this.options.searchSelectors;
-					if (selectors) {
+					const cardSelectors = this.options.adapter.getSearchCardSelectors();
+					if (cardSelectors.length > 0) {
 						for (const subtree of subtrees) {
-							this.enqueueAddedSubtree(subtree, selectors.card, "search");
-							for (const card of findAnchorFallbackCards(
+							this.enqueueAddedSubtree(subtree, cardSelectors, "search");
+							for (const card of this.options.adapter.findAnchorFallbackCards(
 								subtree,
 								this.capturedAsins,
 							)) {
@@ -308,7 +317,7 @@ export class BatchHarvester {
 							}
 						}
 					}
-					const carouselSelectors = this.options.carouselSelectors;
+					const carouselSelectors = this.getActiveCarouselSelectors();
 					if (carouselSelectors) {
 						for (const subtree of subtrees) {
 							this.enqueueAddedSubtree(subtree, carouselSelectors.card, "carousel");
@@ -318,9 +327,10 @@ export class BatchHarvester {
 					if (import.meta.env.DEV) {
 						this.runDevCallback(() => this.options.onDevExtractionCycleComplete?.());
 					}
+					this.maybeSendBreakageTelemetry();
 					return;
 				}
-				const selectors = this.options.carouselSelectors;
+				const selectors = this.getActiveCarouselSelectors();
 				if (selectors) {
 					for (const subtree of subtrees) {
 						this.enqueueAddedSubtree(subtree, selectors.card, "carousel");
@@ -340,7 +350,7 @@ export class BatchHarvester {
 	}
 
 	private observeCarousels(): void {
-		const selectors = this.options.carouselSelectors;
+		const selectors = this.getActiveCarouselSelectors();
 		if (!selectors) {
 			return;
 		}
@@ -383,7 +393,7 @@ export class BatchHarvester {
 	}
 
 	private scanCarouselContainer(container: Element): void {
-		const selectors = this.options.carouselSelectors;
+		const selectors = this.getActiveCarouselSelectors();
 		if (selectors) {
 			this.enqueueCards(container, selectors.card, "carousel");
 		}
@@ -441,6 +451,8 @@ export class BatchHarvester {
 	}
 
 	private enqueueCardElement(element: Element, source: HarvestCard["source"]): void {
+		this.matchedCards.add(element);
+		this.collectAsins(element, this.observedAsins);
 		if (this.queuedElements.has(element) || this.failedCards.has(element)) {
 			return;
 		}
@@ -517,25 +529,102 @@ export class BatchHarvester {
 			this.runDevCallback(() => this.options.onDevExtractionCycleComplete?.());
 			this.refreshSelectorDebugOverlay();
 		}
+		this.maybeSendBreakageTelemetry();
 	};
+
+	private collectAsins(root: ParentNode, target: Set<string>): void {
+		if (root instanceof Element) {
+			const ownAsin = root.getAttribute("data-asin")?.trim().toUpperCase();
+			if (ownAsin && /^[A-Z0-9]{10}$/.test(ownAsin)) {
+				target.add(ownAsin);
+			}
+		}
+		for (const element of root.querySelectorAll("[data-asin]")) {
+			const asin = element.getAttribute("data-asin")?.trim().toUpperCase();
+			if (asin && /^[A-Z0-9]{10}$/.test(asin)) {
+				target.add(asin);
+			}
+		}
+		for (const link of root.querySelectorAll<HTMLAnchorElement>(
+			'a[href*="/dp/"], a[href*="/gp/product/"]',
+		)) {
+			const asin = link.href.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:[/?]|$)/i)?.[1];
+			if (asin) {
+				target.add(asin.toUpperCase());
+			}
+		}
+	}
+
+	getTelemetryCounts(): BatchTelemetry {
+		this.collectAsins(document, this.observedAsins);
+		return {
+			routePattern: this.options.adapter.normalizeRoutePattern(new URL(location.href)),
+			uniqueAsins: this.observedAsins.size,
+			cardsMatched: this.matchedCards.size,
+			validItems: this.validAsins.size,
+			failedCards: this.failedCards.size,
+			selectorVersion: this.options.selectorVersion,
+		};
+	}
+
+	getFailedCardElements(maximum = 5): Element[] {
+		return [...this.failedCards.keys()]
+			.filter((card) => card.isConnected)
+			.slice(0, maximum);
+	}
+
+	private maybeSendBreakageTelemetry(): void {
+		if (
+			this.options.pageType !== "listing" ||
+			this.options.isExcludedUrl(location.href) ||
+			this.options.adapter.classifyPage(new URL(location.href), document) !== "listing" ||
+			this.queue.length > 0 ||
+			this.hydrationRetryCards.size > 0 ||
+			this.pendingItems.size > 0
+		) {
+			return;
+		}
+		const telemetry = this.getTelemetryCounts();
+		if (telemetry.uniqueAsins < 3 || telemetry.validItems !== 0) {
+			return;
+		}
+		const key = `${telemetry.routePattern}:${telemetry.selectorVersion}`;
+		if (this.telemetryOnlySent.has(key)) {
+			return;
+		}
+		this.telemetryOnlySent.add(key);
+		void sendRuntimeMessage({
+			type: "INGEST_BATCH",
+			batchId: crypto.randomUUID(),
+			platform: this.options.adapter.platform,
+			items: [],
+			telemetry,
+		}).catch(() => logger.dataSendFailed());
+	}
 
 	private processCard(card: HarvestCard): ProductIngestItem | null {
 		if (!card.element.isConnected) {
 			return null;
 		}
-		if (this.options.pageType === "pdp" && card.element.closest(PDP_PROTECTED_CARD_SELECTOR)) {
+		const protectedSelector = this.options.adapter.getProtectedContainerSelector();
+		if (
+			this.options.pageType === "pdp" &&
+			protectedSelector &&
+			card.element.closest(protectedSelector)
+		) {
 			return null;
 		}
-		const item: ProductIngestItem | null =
+		const rawItem: ProductIngestItem | null =
 			card.source === "search"
-				? this.options.searchSelectors
-					? extractSearchCard(card.element, this.options.searchSelectors)
-					: null
+				? this.options.adapter.extractSearchCard(card.element)
 				: card.source === "search-anchor"
-					? extractAnchorFallbackCard(card.element)
-					: this.options.carouselSelectors
-						? extractCarouselCard(card.element, this.options.carouselSelectors)
-						: null;
+					? this.options.adapter.extractAnchorFallbackCard(card.element)
+					: this.options.adapter.extractCarouselCard(card.element);
+		const locationKey =
+			rawItem && !rawItem.locationKey
+				? this.options.adapter.getLocationKey?.(document)
+				: undefined;
+		const item = rawItem && locationKey ? { ...rawItem, locationKey } : rawItem;
 		if (!item) {
 			this.queuedElements.delete(card.element);
 			this.failedCards.set(card.element, card.source);
@@ -546,21 +635,56 @@ export class BatchHarvester {
 			}
 			return null;
 		}
+		const parsedItem = ProductIngestItemSchema.safeParse(item);
+		if (
+			!parsedItem.success ||
+			typeof parsedItem.data.dealPrice !== "number" ||
+			parsedItem.data.dealPrice <= 0 ||
+			(parsedItem.data.mrp !== undefined &&
+				parsedItem.data.mrp !== null &&
+				parsedItem.data.dealPrice > parsedItem.data.mrp * 1.05) ||
+			(parsedItem.data.couponDiscount !== undefined &&
+				parsedItem.data.couponDiscount !== null &&
+				parsedItem.data.couponDiscount > parsedItem.data.dealPrice)
+		) {
+			this.queuedElements.delete(card.element);
+			this.failedCards.set(card.element, card.source);
+			if (import.meta.env.DEV && this.options.onDevCardError) {
+				const details = parsedItem.success
+					? "The extracted item has an invalid price relationship."
+					: parsedItem.error.issues
+							.map((issue) => `${issue.path.join(".")}: ${issue.message}`)
+							.join("; ");
+				const source = card.source === "carousel" ? "carousel" : "search";
+				this.runDevCallback(() =>
+					this.options.onDevCardError?.(
+						card.element,
+						source,
+						new Error(`Invalid extracted batch item: ${details}`),
+					),
+				);
+			} else {
+				logger.dataFetchFailed();
+			}
+			return null;
+		}
+		const validItem = parsedItem.data;
+		this.validAsins.add(validItem.productId.toUpperCase());
 		this.failedCards.delete(card.element);
 		this.hydrationRetryCards.delete(card.element);
-		if (this.capturedAsins.has(item.productId)) {
-			this.addCardReference(item.productId, card.element);
-			const verdict = this.cachedVerdicts.get(item.productId);
+		if (this.capturedAsins.has(validItem.productId)) {
+			this.addCardReference(validItem.productId, card.element);
+			const verdict = this.cachedVerdicts.get(validItem.productId);
 			if (verdict) {
-				this.badgeUpdates.set(item.productId, verdict);
+				this.badgeUpdates.set(validItem.productId, verdict);
 			}
-			return item;
+			return validItem;
 		}
 
-		this.capturedAsins.add(item.productId);
-		this.addCardReference(item.productId, card.element);
-		this.pendingItems.set(item.productId, item);
-		return item;
+		this.capturedAsins.add(validItem.productId);
+		this.addCardReference(validItem.productId, card.element);
+		this.pendingItems.set(validItem.productId, validItem);
+		return validItem;
 	}
 
 	private runDevCallback(callback: () => void | undefined): void {
@@ -588,14 +712,11 @@ export class BatchHarvester {
 					...cards,
 				]);
 				const capturedAsins = new Set(this.capturedAsins);
-				void import("../dev/amazonSelectorDebug").then(({ updateAmazonSelectorDebug }) => {
-					updateAmazonSelectorDebug(
-						document,
-						extractedCards,
-						[...this.failedCards.keys()],
-						capturedAsins,
-					);
-				});
+				this.options.onDevDebugOverlayUpdate?.(
+					extractedCards,
+					[...this.failedCards.keys()],
+					capturedAsins,
+				);
 			};
 			if (this.idleWindow.requestIdleCallback) {
 				this.idleWindow.requestIdleCallback(() => render(), { timeout: 1_500 });
@@ -615,7 +736,7 @@ export class BatchHarvester {
 	}
 
 	private debounceFlush(): void {
-		if (this.retryTimer !== null || this.flushing) {
+		if (this.flushing) {
 			return;
 		}
 		if (this.pendingItems.size >= 20) {
@@ -635,41 +756,12 @@ export class BatchHarvester {
 		}, 2_000);
 	}
 
-	private scheduleRetryFlush(batchRetries: number, delayMs: number): void {
-		if (this.flushTimer !== null) {
-			clearTimeout(this.flushTimer);
-			this.flushTimer = null;
-		}
-		if (this.retryTimer !== null) {
-			clearTimeout(this.retryTimer);
-		}
-		this.retryTimer = setTimeout(() => {
-			this.retryTimer = null;
-			void this.flushPendingBatch(batchRetries);
-		}, delayMs);
-	}
-
-	private requeueFailedItems(items: ProductIngestItem[], batchRetries: number): void {
-		if (batchRetries >= 3) {
-			for (const item of items) {
-				this.capturedAsins.add(item.productId);
-				for (const card of this.cardsByAsin.get(item.productId) ?? []) {
-					this.failedCards.set(card, item.source === "carousel" ? "carousel" : "search");
-				}
-			}
-			if (import.meta.env.DEV) {
-				console.warn("[Daam] Batch retries exhausted.");
-			}
-			return;
-		}
+	private markBatchCardsFailed(items: ProductIngestItem[]): void {
 		for (const item of items) {
-			this.pendingItems.set(item.productId, item);
-			this.capturedAsins.delete(item.productId);
 			for (const card of this.cardsByAsin.get(item.productId) ?? []) {
 				this.failedCards.set(card, item.source === "carousel" ? "carousel" : "search");
 			}
 		}
-		this.scheduleRetryFlush(batchRetries + 1, 3_000 * 2 ** batchRetries);
 	}
 
 	private retryFailedCards(): void {
@@ -702,7 +794,7 @@ export class BatchHarvester {
 	private rescanCards(): void {
 		if (this.options.pageType === "listing") {
 			this.scanSearch();
-			if (this.options.carouselSelectors) {
+			if (this.getActiveCarouselSelectors()) {
 				this.observeCarousels();
 			}
 			return;
@@ -710,7 +802,7 @@ export class BatchHarvester {
 		this.observeCarousels();
 	}
 
-	private async flushPendingBatch(batchRetries = 0): Promise<void> {
+	private async flushPendingBatch(): Promise<void> {
 		if (this.flushing || this.pendingItems.size === 0) {
 			return;
 		}
@@ -724,25 +816,15 @@ export class BatchHarvester {
 			const message: BatchIngestMessage = {
 				type: "INGEST_BATCH",
 				batchId: crypto.randomUUID(),
-				platform: "amazon_in",
+				platform: this.options.adapter.platform,
 				items,
+				telemetry: this.getTelemetryCounts(),
 			};
 			const response: unknown = await sendRuntimeMessage(message);
 			const parsed = BatchIngestResponseSchema.safeParse(response);
 			if (!parsed.success) {
 				logger.dataFetchFailed();
-				if (typeof response === "object" && response !== null && "errorCode" in response) {
-					for (const item of items) {
-						for (const card of this.cardsByAsin.get(item.productId) ?? []) {
-							this.failedCards.set(
-								card,
-								item.source === "carousel" ? "carousel" : "search",
-							);
-						}
-					}
-					return;
-				}
-				this.requeueFailedItems(items, batchRetries);
+				this.markBatchCardsFailed(items);
 				return;
 			}
 			for (const item of items) {
@@ -758,10 +840,10 @@ export class BatchHarvester {
 			this.scheduleBadgeUpdates();
 		} catch {
 			logger.dataSendFailed();
-			this.requeueFailedItems(items, batchRetries);
+			this.markBatchCardsFailed(items);
 		} finally {
 			this.flushing = false;
-			if (this.pendingItems.size > 0 && this.retryTimer === null) {
+			if (this.pendingItems.size > 0) {
 				this.debounceFlush();
 			}
 		}
@@ -781,11 +863,8 @@ export class BatchHarvester {
 				}
 				for (const card of cards) {
 					if (card.isConnected) {
-						const selectors =
-							this.options.pageType === "listing"
-								? this.options.searchSelectors?.price
-								: this.options.carouselSelectors?.price;
-						if (selectors) {
+						const selectors = this.options.adapter.getPriceSelectors(this.options.pageType);
+						if (selectors.length > 0) {
 							insertMiniBadge(card, selectors, verdict);
 						}
 					}

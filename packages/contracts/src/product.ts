@@ -1,16 +1,8 @@
 import { z } from "zod";
+import { StorePlatformSchema, type StorePlatform } from "./platform";
+import { BatchTelemetrySchema, RequestedSnapshotSchema } from "./telemetry";
 
-export type StorePlatform =
-	| "amazon_in"
-	| "amazon_com"
-	| "amazon_uk"
-	| "amazon_de"
-	| "amazon_ca"
-	| "amazon_jp"
-	| "amazon_au"
-	| "flipkart"
-	| "walmart"
-	| "target";
+export { StorePlatformSchema, type StorePlatform } from "./platform";
 
 export type ExtractionMethod = "ld_json" | "main_state" | "dom_selector";
 export type SellerType = "platform" | "third_party" | "unknown";
@@ -46,9 +38,69 @@ export interface ProductPayload extends ProductSignals {
 	sellerType?: SellerType;
 	sellerId?: string | null;
 	imageHash?: string;
+	locationKey?: string;
 	extractionMethod: ExtractionMethod;
 	timestamp: number;
 }
+
+const nullableOptionalNonNegativeInteger = z.number().int().nonnegative().nullable().optional();
+export const LocationKeySchema = z.string().min(1).max(32).regex(/^[a-z0-9_-]+$/i);
+
+export const ProductPayloadSchema = z
+	.object({
+		platform: StorePlatformSchema,
+		productId: z.string().trim().min(1).max(128),
+		title: z.string().trim().min(1).max(2_000),
+		dealPrice: z.number().int().positive(),
+		mrp: z.number().int().positive().nullable().optional(),
+		currency: z.string().regex(/^[A-Z]{3}$/),
+		inStock: z.boolean(),
+		sellerType: z.enum(["platform", "third_party", "unknown"]).optional(),
+		sellerId: z.string().nullable().optional(),
+		sellerName: z.string().nullable().optional(),
+		brand: z.string().nullable().optional(),
+		categoryPath: z.array(z.string()).nullable().optional(),
+		imageUrl: z.string().url().nullable().optional(),
+		buyBoxPrice: nullableOptionalNonNegativeInteger,
+		listPrice: z.number().int().positive().nullable().optional(),
+		couponDiscount: nullableOptionalNonNegativeInteger,
+		shippingCost: nullableOptionalNonNegativeInteger,
+		isLightningDeal: z.boolean().optional(),
+		fulfillmentType: z.enum(["amazon", "fba", "fbm", "unknown"]).optional(),
+		newOfferCount: nullableOptionalNonNegativeInteger,
+		lowestNewPrice: nullableOptionalNonNegativeInteger,
+		salesRank: nullableOptionalNonNegativeInteger,
+		rating: z.number().finite().nonnegative().nullable().optional(),
+		reviewCount: nullableOptionalNonNegativeInteger,
+		imageHash: z.string().regex(/^[0-9a-f]{16}$/i).optional(),
+		locationKey: LocationKeySchema.optional(),
+		extractionMethod: z.enum(["ld_json", "main_state", "dom_selector"]),
+		timestamp: z.number().finite().positive(),
+	})
+	.superRefine((payload, context) => {
+		// Prefer MRP for the cap; listPrice supports producers that only send the older field.
+		const referencePrice = payload.mrp ?? payload.listPrice;
+		if (referencePrice !== undefined && referencePrice !== null && payload.dealPrice > referencePrice * 1.05) {
+			context.addIssue({
+				code: "custom",
+				path: ["dealPrice"],
+				message: "DEAL_PRICE_EXCEEDS_MRP",
+			});
+		}
+		if (
+			payload.couponDiscount !== undefined &&
+			payload.couponDiscount !== null &&
+			payload.couponDiscount > payload.dealPrice
+		) {
+			context.addIssue({
+				code: "custom",
+				path: ["couponDiscount"],
+				message: "COUPON_EXCEEDS_DEAL_PRICE",
+			});
+		}
+	});
+
+export type ParsedProductPayload = z.infer<typeof ProductPayloadSchema>;
 
 export type IngestionAction = "INSERTED_PRICE_CHANGE" | "SKIPPED_DEDUPLICATED" | "REJECTED_ANOMALY";
 
@@ -97,7 +149,9 @@ export interface ProductIntelligenceResponse extends ProductSignals {
 }
 
 export type ProductValidationCode =
+	| "INVALID_PLATFORM"
 	| "INVALID_PRODUCT_ID"
+	| "INVALID_TITLE"
 	| "INVALID_DEAL_PRICE"
 	| "INVALID_MRP"
 	| "DEAL_PRICE_EXCEEDS_MRP"
@@ -114,7 +168,6 @@ export interface ProductValidationResult {
 	errors: ProductValidationCode[];
 }
 
-const IMAGE_HASH_PATTERN = /^[0-9a-f]{16}$/i;
 const CURRENCY_PATTERN = /^[A-Z]{3}$/;
 
 const VERDICT_CODES = [
@@ -136,22 +189,33 @@ const VERDICT_TONES = [
 export const ProductIngestItemSchema = z.object({
 	productId: z.string().trim().min(1).max(128),
 	title: z.string().trim().min(1).max(2_000),
-	dealPrice: z.number().finite().nullable().optional(),
-	mrp: z.number().finite().nullable().optional(),
+	dealPrice: z.number().int().positive().nullable().optional(),
+	mrp: z.number().int().positive().nullable().optional(),
 	imageUrl: z.string().url().nullable().optional(),
 	sellerName: z.string().max(500).nullable().optional(),
+	couponDiscount: z.number().int().nonnegative().nullable().optional(),
 	currency: z.string().regex(CURRENCY_PATTERN),
 	inStock: z.boolean(),
 	timestamp: z.number().finite().positive(),
 	source: z.enum(["pdp", "search", "carousel"]).default("pdp"),
 	isSponsored: z.boolean().optional(),
+	locationKey: LocationKeySchema.optional(),
 });
 
 export type ProductIngestItem = z.input<typeof ProductIngestItemSchema>;
 
 export const BatchIngestRequestSchema = z.object({
-	platform: z.string().trim().min(1).max(64),
+	platform: StorePlatformSchema,
 	items: z.array(ProductIngestItemSchema).max(60),
+	telemetry: BatchTelemetrySchema.optional(),
+}).superRefine((request, context) => {
+	if (request.items.length === 0 && !request.telemetry) {
+		context.addIssue({
+			code: "custom",
+			path: ["items"],
+			message: "Empty batches require telemetry.",
+		});
+	}
 });
 
 export type BatchIngestRequest = z.input<typeof BatchIngestRequestSchema>;
@@ -169,6 +233,7 @@ export const BatchIngestResponseSchema = z.object({
 	ingestedCount: z.number().int().nonnegative(),
 	skippedCount: z.number().int().nonnegative(),
 	verdicts: z.record(z.string(), MiniVerdictSchema),
+	requestedSnapshot: RequestedSnapshotSchema.optional(),
 });
 
 export type BatchIngestResponse = z.infer<typeof BatchIngestResponseSchema>;
@@ -266,107 +331,45 @@ export function isProductIntelligenceResponse(
 	});
 }
 
-export function validateProductPayload(payload: ProductPayload): ProductValidationResult {
-	const errors: ProductValidationCode[] = [];
+const VALIDATION_CODES = new Set<ProductValidationCode>([
+	"INVALID_PLATFORM",
+	"INVALID_PRODUCT_ID",
+	"INVALID_TITLE",
+	"INVALID_DEAL_PRICE",
+	"INVALID_MRP",
+	"DEAL_PRICE_EXCEEDS_MRP",
+	"INVALID_COUPON",
+	"COUPON_EXCEEDS_DEAL_PRICE",
+	"INVALID_CURRENCY",
+	"INVALID_SELLER_TYPE",
+	"INVALID_PRODUCT_SIGNAL",
+	"INVALID_IMAGE_HASH",
+	"INVALID_TIMESTAMP",
+]);
 
-	if (!payload.productId.trim()) {
-		errors.push("INVALID_PRODUCT_ID");
+function validationCodeForIssue(issue: z.ZodIssue): ProductValidationCode {
+	if (issue.code === "custom" && VALIDATION_CODES.has(issue.message as ProductValidationCode)) {
+		return issue.message as ProductValidationCode;
 	}
+	const field = issue.path[0];
+	if (field === "platform") return "INVALID_PLATFORM";
+	if (field === "productId") return "INVALID_PRODUCT_ID";
+	if (field === "title") return "INVALID_TITLE";
+	if (field === "dealPrice") return "INVALID_DEAL_PRICE";
+	if (field === "mrp" || field === "listPrice") return "INVALID_MRP";
+	if (field === "couponDiscount") return "INVALID_COUPON";
+	if (field === "currency") return "INVALID_CURRENCY";
+	if (field === "sellerType" || field === "fulfillmentType") return "INVALID_SELLER_TYPE";
+	if (field === "imageHash") return "INVALID_IMAGE_HASH";
+	if (field === "timestamp") return "INVALID_TIMESTAMP";
+	return "INVALID_PRODUCT_SIGNAL";
+}
 
-	if (!Number.isFinite(payload.dealPrice) || payload.dealPrice <= 0) {
-		errors.push("INVALID_DEAL_PRICE");
-	}
+export function validateProductPayload(payload: unknown): ProductValidationResult {
+	const parsed = ProductPayloadSchema.safeParse(payload);
+	const errors = parsed.success
+		? []
+		: [...new Set(parsed.error.issues.map(validationCodeForIssue))];
 
-	if (payload.mrp !== undefined && payload.mrp !== null) {
-		if (!Number.isFinite(payload.mrp) || payload.mrp <= 0) {
-			errors.push("INVALID_MRP");
-		} else if (payload.dealPrice > payload.mrp * 1.05) {
-			errors.push("DEAL_PRICE_EXCEEDS_MRP");
-		}
-	}
-
-	if (
-		payload.couponDiscount !== undefined &&
-		payload.couponDiscount !== null &&
-		(!Number.isFinite(payload.couponDiscount) || payload.couponDiscount < 0)
-	) {
-		errors.push("INVALID_COUPON");
-	} else if (
-		payload.couponDiscount !== undefined &&
-		payload.couponDiscount !== null &&
-		payload.couponDiscount > payload.dealPrice
-	) {
-		errors.push("COUPON_EXCEEDS_DEAL_PRICE");
-	}
-
-	if (!CURRENCY_PATTERN.test(payload.currency)) {
-		errors.push("INVALID_CURRENCY");
-	}
-
-	if (
-		payload.sellerType !== undefined &&
-		!["platform", "third_party", "unknown"].includes(payload.sellerType)
-	) {
-		errors.push("INVALID_SELLER_TYPE");
-	}
-
-	if (
-		payload.fulfillmentType !== undefined &&
-		!(["amazon", "fba", "fbm", "unknown"] as const).includes(payload.fulfillmentType)
-	) {
-		errors.push("INVALID_SELLER_TYPE");
-	}
-
-	const nonNegativeSignalValues = [
-		payload.buyBoxPrice,
-		payload.listPrice,
-		payload.shippingCost,
-		payload.newOfferCount,
-		payload.lowestNewPrice,
-		payload.salesRank,
-		payload.rating,
-		payload.reviewCount,
-	];
-	if (
-		nonNegativeSignalValues.some(
-			(value) =>
-				value !== undefined && value !== null && (!Number.isFinite(value) || value < 0),
-		)
-	) {
-		errors.push("INVALID_PRODUCT_SIGNAL");
-	}
-	if (
-		payload.categoryPath !== undefined &&
-		payload.categoryPath !== null &&
-		!payload.categoryPath.every((part) => typeof part === "string")
-	) {
-		errors.push("INVALID_PRODUCT_SIGNAL");
-	}
-	if (
-		(payload.brand !== undefined &&
-			payload.brand !== null &&
-			typeof payload.brand !== "string") ||
-		(payload.imageUrl !== undefined &&
-			payload.imageUrl !== null &&
-			typeof payload.imageUrl !== "string") ||
-		(payload.sellerName !== undefined &&
-			payload.sellerName !== null &&
-			typeof payload.sellerName !== "string") ||
-		(payload.isLightningDeal !== undefined && typeof payload.isLightningDeal !== "boolean")
-	) {
-		errors.push("INVALID_PRODUCT_SIGNAL");
-	}
-
-	if (payload.imageHash !== undefined && !IMAGE_HASH_PATTERN.test(payload.imageHash)) {
-		errors.push("INVALID_IMAGE_HASH");
-	}
-
-	if (!Number.isFinite(payload.timestamp) || payload.timestamp <= 0) {
-		errors.push("INVALID_TIMESTAMP");
-	}
-
-	return {
-		valid: errors.length === 0,
-		errors,
-	};
+	return { valid: errors.length === 0, errors };
 }

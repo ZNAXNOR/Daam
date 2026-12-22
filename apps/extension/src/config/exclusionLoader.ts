@@ -1,38 +1,25 @@
+import { ExclusionsConfigSchema } from "@daam/contracts";
+import type { ExclusionsConfig as ParsedExclusionsConfig } from "@daam/contracts";
 import bundledExclusions from "./exclusions.json";
 
 const EXCLUSIONS_CACHE_KEY = "daam_exclusions_cache";
 const EXCLUSIONS_TTL_MS = 24 * 60 * 60 * 1000;
 
-export type ExclusionsConfig = typeof bundledExclusions;
+export type ExclusionsConfig = ParsedExclusionsConfig;
 
 interface CachedExclusions {
 	config: ExclusionsConfig;
 	fetchedAt: number;
 }
 
+export const BUNDLED_EXCLUSIONS = ExclusionsConfigSchema.parse(bundledExclusions);
+
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
 
 function isExclusionsConfig(value: unknown): value is ExclusionsConfig {
-	if (!isRecord(value) || value.version !== 1 || !Array.isArray(value.globalProtocols)) {
-		return false;
-	}
-	if (!value.globalProtocols.every((protocol) => typeof protocol === "string")) {
-		return false;
-	}
-	if (!isRecord(value.domains)) {
-		return false;
-	}
-
-	return Object.values(value.domains).every(
-		(domain) =>
-			isRecord(domain) &&
-			Array.isArray(domain.exactPaths) &&
-			domain.exactPaths.every((path) => typeof path === "string") &&
-			Array.isArray(domain.pathPrefixes) &&
-			domain.pathPrefixes.every((path) => typeof path === "string"),
-	);
+	return ExclusionsConfigSchema.safeParse(value).success;
 }
 
 function isCachedExclusions(value: unknown): value is CachedExclusions {
@@ -102,17 +89,17 @@ export async function loadExclusions(): Promise<ExclusionsConfig> {
 			throw new Error(`Exclusions request failed with status ${response.status}.`);
 		}
 
-		const config: unknown = await response.json();
-		if (!isExclusionsConfig(config)) {
+		const remote: unknown = await response.json();
+		if (!isExclusionsConfig(remote)) {
 			throw new Error("Remote exclusions configuration has an invalid shape.");
 		}
 		try {
 			await browser.storage.local.set({
-				[EXCLUSIONS_CACHE_KEY]: { config, fetchedAt: Date.now() },
+				[EXCLUSIONS_CACHE_KEY]: { config: remote, fetchedAt: Date.now() },
 			});
 		} catch {}
-		return config;
+		return remote;
 	} catch {
-		return bundledExclusions;
+		return BUNDLED_EXCLUSIONS;
 	}
 }

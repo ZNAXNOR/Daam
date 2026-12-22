@@ -31,8 +31,8 @@ export type AmazonExtractionResult =
 	| { status: "unavailable"; productId: string | null; reason: string; errorCode: string };
 
 function readElementValue(element: Element): string | null {
-	if (element instanceof HTMLInputElement) {
-		return element.value.trim() || null;
+	if (element.tagName === "INPUT" && "value" in element) {
+		return String((element as HTMLInputElement).value).trim() || null;
 	}
 
 	return (
@@ -43,13 +43,16 @@ function readElementValue(element: Element): string | null {
 	);
 }
 
-function readFirstValue(selectorList: string[] | undefined): string | null {
+function readFirstValue(
+	selectorList: string[] | undefined,
+	doc: Document = document,
+): string | null {
 	if (!selectorList) {
 		return null;
 	}
 	for (const selector of selectorList) {
 		try {
-			const element = document.querySelector(selector);
+			const element = doc.querySelector(selector);
 			const value = element ? readElementValue(element) : null;
 			if (value) {
 				return value;
@@ -79,16 +82,16 @@ function parsePrice(value: string | null): number | null {
 	return parsed !== null && parsed > 0 ? Math.round(parsed) : null;
 }
 
-function readPrice(selectorList: string[] | undefined): number | null {
+function readPrice(selectorList: string[] | undefined, doc: Document = document): number | null {
 	if (!selectorList) {
 		return null;
 	}
 	for (const selector of selectorList) {
 		try {
-			const element = document.querySelector(selector);
+			const element = doc.querySelector(selector);
 			const value =
-				element instanceof HTMLInputElement
-					? element.value.trim()
+				element && element.tagName === "INPUT" && "value" in element
+					? String((element as HTMLInputElement).value).trim()
 					: (element?.textContent?.trim() ?? "");
 			const price = parsePrice(value);
 			if (price !== null) {
@@ -101,13 +104,13 @@ function readPrice(selectorList: string[] | undefined): number | null {
 	return null;
 }
 
-function readElement(selectorList: string[] | undefined): Element | null {
+function readElement(selectorList: string[] | undefined, doc: Document = document): Element | null {
 	if (!selectorList) {
 		return null;
 	}
 	for (const selector of selectorList) {
 		try {
-			const element = document.querySelector(selector);
+			const element = doc.querySelector(selector);
 			if (element) {
 				return element;
 			}
@@ -160,8 +163,11 @@ function readBrand(value: string | null): string | null {
 	);
 }
 
-function readCategoryPath(selectorList: string[] | undefined): string[] | null {
-	const element = readElement(selectorList);
+function readCategoryPath(
+	selectorList: string[] | undefined,
+	doc: Document = document,
+): string[] | null {
+	const element = readElement(selectorList, doc);
 	if (!element) {
 		return null;
 	}
@@ -179,8 +185,11 @@ function readCategoryPath(selectorList: string[] | undefined): string[] | null {
 	return fallback?.length ? fallback : null;
 }
 
-function readImageUrl(selectorList: string[] | undefined): string | null {
-	const element = readElement(selectorList);
+function readImageUrl(
+	selectorList: string[] | undefined,
+	doc: Document = document,
+): string | null {
+	const element = readElement(selectorList, doc);
 	const rawUrl =
 		element?.getAttribute("data-old-hires") ??
 		element?.getAttribute("src") ??
@@ -189,7 +198,10 @@ function readImageUrl(selectorList: string[] | undefined): string | null {
 		return null;
 	}
 	try {
-		const url = new URL(rawUrl, location.href);
+		const baseHref =
+			doc.location?.href ??
+			(typeof location !== "undefined" ? location.href : "https://www.amazon.in/");
+		const url = new URL(rawUrl, baseHref);
 		return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
 	} catch {
 		return null;
@@ -199,29 +211,34 @@ function readImageUrl(selectorList: string[] | undefined): string | null {
 async function readImageHash(
 	productId: string,
 	selectorList: string[] | undefined,
+	doc: Document = document,
 ): Promise<string | null> {
 	const key = `daam:dhash:${productId}`;
-	try {
-		const cached = (await browser.storage.session.get(key))[key];
-		if (typeof cached === "string" && /^[0-9a-f]{16}$/i.test(cached)) {
-			return cached;
-		}
-	} catch {}
+	if (typeof browser !== "undefined" && browser.storage?.session) {
+		try {
+			const cached = (await browser.storage.session.get(key))[key];
+			if (typeof cached === "string" && /^[0-9a-f]{16}$/i.test(cached)) {
+				return cached;
+			}
+		} catch {}
+	}
 
-	const imageElement = readElement(selectorList);
+	const imageElement = readElement(selectorList, doc);
 	const image =
-		imageElement instanceof HTMLImageElement
-			? imageElement
+		imageElement?.tagName === "IMG"
+			? (imageElement as HTMLImageElement)
 			: imageElement?.querySelector("img");
-	if (!(image instanceof HTMLImageElement) || !image.complete || image.naturalWidth === 0) {
+	if (!image || !image.complete || image.naturalWidth === 0) {
 		return null;
 	}
 
 	try {
 		const imageHash = computeDHash(image);
-		try {
-			await browser.storage.session.set({ [key]: imageHash });
-		} catch {}
+		if (typeof browser !== "undefined" && browser.storage?.session) {
+			try {
+				await browser.storage.session.set({ [key]: imageHash });
+			} catch {}
+		}
 		return imageHash;
 	} catch {
 		return null;
@@ -249,17 +266,21 @@ function parseFulfillment(value: string | null): ProductPayload["fulfillmentType
 
 export async function inspectAmazonPage(
 	selectors?: AmazonSelectors,
+	doc: Document = document,
 ): Promise<AmazonExtractionResult> {
 	const amazonSelectors = selectors ?? (await loadSelectors()).amazon_in;
+	const pathname =
+		doc.location?.pathname ??
+		(typeof location !== "undefined" ? location.pathname : "");
 	const productId =
-		readFirstValue(amazonSelectors.asin) ??
-		location.pathname.match(/\/dp\/([A-Z0-9]{10})(?:\/|$)/i)?.[1] ??
-		location.pathname.match(/\/gp\/product\/([A-Z0-9]{10})(?:\/|$)/i)?.[1] ??
-		(location.pathname.startsWith("/l/")
-			? readFirstValue(["input#ASIN", "[data-asin]"])
+		readFirstValue(amazonSelectors.asin, doc) ??
+		pathname.match(/\/dp\/([A-Z0-9]{10})(?:\/|$)/i)?.[1] ??
+		pathname.match(/\/gp\/product\/([A-Z0-9]{10})(?:\/|$)/i)?.[1] ??
+		(pathname.startsWith("/l/")
+			? readFirstValue(["input#ASIN", "[data-asin]"], doc)
 			: null) ??
 		null;
-	const availability = readFirstValue(amazonSelectors.availability);
+	const availability = readFirstValue(amazonSelectors.availability, doc);
 	if (availability && /currently unavailable|out of stock|unavailable/i.test(availability)) {
 		return {
 			status: "unavailable",
@@ -278,7 +299,7 @@ export async function inspectAmazonPage(
 	}
 
 	const dealPrice =
-		readPrice(amazonSelectors.buyBoxPrice) ?? readPrice(amazonSelectors.dealPrice);
+		readPrice(amazonSelectors.buyBoxPrice, doc) ?? readPrice(amazonSelectors.dealPrice, doc);
 
 	if (dealPrice === null) {
 		return {
@@ -289,53 +310,53 @@ export async function inspectAmazonPage(
 		};
 	}
 
-	const availabilityElement = readElement(amazonSelectors.availability);
+	const availabilityElement = readElement(amazonSelectors.availability, doc);
 	const inStock = availability
 		? !/currently unavailable|out of stock|unavailable/i.test(availability)
 		: availabilityElement
-			? Boolean(document.querySelector("#add-to-cart-button, #buy-now-button"))
+			? Boolean(doc.querySelector("#add-to-cart-button, #buy-now-button"))
 			: true;
-	const sellerContext = readFirstValue(amazonSelectors.sellerContext);
-	const fulfillmentText = readFirstValue(amazonSelectors.fulfillment) ?? sellerContext;
+	const sellerContext = readFirstValue(amazonSelectors.sellerContext, doc);
+	const fulfillmentText = readFirstValue(amazonSelectors.fulfillment, doc) ?? sellerContext;
 	const sellerType =
 		sellerContext && /ships from amazon|fulfilled by amazon|sold by amazon/i.test(sellerContext)
 			? "platform"
 			: sellerContext
 				? "third_party"
 				: "unknown";
-	const imageHash = await readImageHash(productId, amazonSelectors.imageUrl);
+	const imageHash = await readImageHash(productId, amazonSelectors.imageUrl, doc);
 
 	return {
 		status: "ready",
 		payload: {
 			platform: "amazon_in",
 			productId,
-			title: readFirstValue(amazonSelectors.title) ?? "",
+			title: readFirstValue(amazonSelectors.title, doc) ?? "",
 			dealPrice,
-			mrp: parsePrice(readFirstValue(amazonSelectors.mrp)),
+			mrp: parsePrice(readFirstValue(amazonSelectors.mrp, doc)),
 			currency: "INR",
 			inStock,
 			sellerType,
-			brand: readBrand(readFirstValue(amazonSelectors.brand)),
-			categoryPath: readCategoryPath(amazonSelectors.categoryPath),
-			imageUrl: readImageUrl(amazonSelectors.imageUrl),
+			brand: readBrand(readFirstValue(amazonSelectors.brand, doc)),
+			categoryPath: readCategoryPath(amazonSelectors.categoryPath, doc),
+			imageUrl: readImageUrl(amazonSelectors.imageUrl, doc),
 			...(imageHash ? { imageHash } : {}),
 			buyBoxPrice: dealPrice,
-			listPrice: parsePrice(readFirstValue(amazonSelectors.mrp)),
-			couponDiscount: parseCoupon(readFirstValue(amazonSelectors.couponDiscount)),
-			shippingCost: parseShippingCost(readFirstValue(amazonSelectors.shippingCost)),
+			listPrice: parsePrice(readFirstValue(amazonSelectors.mrp, doc)),
+			couponDiscount: parseCoupon(readFirstValue(amazonSelectors.couponDiscount, doc)),
+			shippingCost: parseShippingCost(readFirstValue(amazonSelectors.shippingCost, doc)),
 			isLightningDeal: (() => {
-				const badge = readFirstValue(amazonSelectors.dealBadge);
+				const badge = readFirstValue(amazonSelectors.dealBadge, doc);
 				return badge ? /lightning deal/i.test(badge) : undefined;
 			})(),
-			sellerName: readFirstValue(amazonSelectors.sellerName),
+			sellerName: readFirstValue(amazonSelectors.sellerName, doc),
 			fulfillmentType: parseFulfillment(fulfillmentText),
-			newOfferCount: parseOfferCount(readFirstValue(amazonSelectors.offerCount)),
-			lowestNewPrice: parsePrice(readFirstValue(amazonSelectors.lowestNewPrice)),
-			salesRank: parseSalesRank(readFirstValue(amazonSelectors.salesRank)),
-			rating: parseNumber(readFirstValue(amazonSelectors.rating)),
-			reviewCount: parsePrice(readFirstValue(amazonSelectors.reviewCount)),
-			sellerId: readFirstValue(amazonSelectors.merchantId),
+			newOfferCount: parseOfferCount(readFirstValue(amazonSelectors.offerCount, doc)),
+			lowestNewPrice: parsePrice(readFirstValue(amazonSelectors.lowestNewPrice, doc)),
+			salesRank: parseSalesRank(readFirstValue(amazonSelectors.salesRank, doc)),
+			rating: parseNumber(readFirstValue(amazonSelectors.rating, doc)),
+			reviewCount: parsePrice(readFirstValue(amazonSelectors.reviewCount, doc)),
+			sellerId: readFirstValue(amazonSelectors.merchantId, doc),
 			extractionMethod: "dom_selector",
 			timestamp: Date.now(),
 		},
@@ -344,7 +365,8 @@ export async function inspectAmazonPage(
 
 export async function extractAmazonData(
 	selectors?: AmazonSelectors,
+	doc: Document = document,
 ): Promise<ProductPayload | null> {
-	const result = await inspectAmazonPage(selectors);
+	const result = await inspectAmazonPage(selectors, doc);
 	return result.status === "ready" ? result.payload : null;
 }

@@ -1,10 +1,26 @@
-import type { ProductIntelligenceResponse, ProductPayload } from "@daam/contracts";
-import { isProductIntelligenceResponse } from "@daam/contracts";
-import bundledExclusions from "../src/config/exclusions.json";
-import { isExcludedUrl, loadExclusions } from "../src/config/exclusionLoader";
-import { loadSelectors } from "../src/config/selectorLoader";
+import type {
+	ProductIntelligenceResponse,
+	ProductPayload,
+	RequestedSnapshot,
+	SelfHealSnapshotRequest,
+} from "@daam/contracts";
+import {
+	isProductIntelligenceResponse,
+	normalizeRoutePattern,
+	RequestedSnapshotSchema,
+	SelfHealSnapshotRequestSchema,
+} from "@daam/contracts";
+import {
+	BUNDLED_EXCLUSIONS as bundledExclusions,
+	isExcludedUrl,
+	loadExclusions,
+	type ExclusionsConfig,
+} from "../src/config/exclusionLoader";
+import { getActiveSelectorVersion, loadSelectors } from "../src/config/selectorLoader";
+import { AmazonInAdapter } from "../src/adapters/amazonIn";
 import { inspectAmazonPage } from "../src/extractors/amazon";
 import { BatchHarvester } from "../src/harvesting/batchHarvester";
+import type { PlatformAdapter } from "../src/harvesting/platformAdapter";
 import {
 	isAmazonDiscoveryPage,
 	isAmazonListingPage,
@@ -14,14 +30,105 @@ import { Chip, type ChipContext, type ChipState } from "../src/ui/components/Chi
 import { logger } from "../src/logger";
 import { watchForChanges } from "../src/utils/observer";
 import { sendRuntimeMessage } from "../src/utils/messaging";
+import { captureScopedDomHtml } from "../src/utils/domPruner";
 
 const CHIP_HOST_ID = "daam-chip-host";
-const SELECTOR_VERSION = "bundled-v1";
 const PRIMARY_ANCHOR = "#corePriceDisplay_desktop_feature_div";
 const FALLBACK_ANCHORS = ["#corePrice_feature_div", "#apex_desktop", "#title"];
 const ANCHOR_TIMEOUT_MS = 4_000;
 const INTELLIGENCE_CACHE_TTL_MS = 15 * 60 * 1000;
 const SELECTOR_DEBUG_KEY = "daam_selector_debug_enabled";
+const uploadedSnapshotFingerprints = new Set<string>();
+
+function countSelectorHits(selectors: unknown): Record<string, number> {
+	const counts: Record<string, number> = {};
+	const visit = (value: unknown, keyPath: string): void => {
+		if (Object.keys(counts).length >= 300) {
+			return;
+		}
+		if (Array.isArray(value)) {
+			for (const selector of value) {
+				if (typeof selector !== "string" || Object.keys(counts).length >= 300) {
+					continue;
+				}
+				let count = 0;
+				try {
+					count = document.querySelectorAll(selector).length;
+				} catch {
+					count = 0;
+				}
+				counts[`${keyPath}: ${selector}`.slice(0, 300)] = count;
+			}
+			return;
+		}
+		if (typeof value !== "object" || value === null) {
+			return;
+		}
+		for (const [key, nestedValue] of Object.entries(value)) {
+			visit(nestedValue, keyPath ? `${keyPath}.${key}` : key);
+		}
+	};
+	visit(selectors, "amazon_in");
+	return counts;
+}
+
+function queueRequestedSnapshot(
+	requested: RequestedSnapshot,
+	harvester: BatchHarvester,
+	adapter: PlatformAdapter,
+	selectorConfig: Awaited<ReturnType<typeof loadSelectors>>["amazon_in"],
+	selectorVersion: string,
+	exclusions: ExclusionsConfig,
+): void {
+	if (
+		uploadedSnapshotFingerprints.has(requested.fingerprint) ||
+		requested.platform !== adapter.platform ||
+		adapter.isExcluded(new URL(location.href), exclusions) ||
+		adapter.classifyPage(new URL(location.href), document) !== "listing" ||
+		adapter.normalizeRoutePattern(new URL(location.href)) !== requested.routePattern
+	) {
+		return;
+	}
+	uploadedSnapshotFingerprints.add(requested.fingerprint);
+	const capture = (): void => {
+		try {
+			const metrics = harvester.getTelemetryCounts();
+			const scoped = captureScopedDomHtml({
+				scopeSelectors: adapter.getSnapshotScopeSelectors("listing"),
+				missedCardElements: harvester.getFailedCardElements(5),
+				piiExcludeSelectors: adapter.getPiiExcludeSelectors(),
+				maxBytes: 150 * 1024,
+			});
+			const payload: SelfHealSnapshotRequest = {
+				fingerprint: requested.fingerprint,
+				platform: requested.platform,
+				routePattern: requested.routePattern,
+				selectorVersion,
+				metrics,
+				selectorHitCounts: countSelectorHits(selectorConfig),
+				missedCardsHtml: scoped.missedCardsHtml,
+				domSnippetHtml: scoped.domPrunedHtml,
+				truncated: scoped.truncated,
+			};
+			const parsed = SelfHealSnapshotRequestSchema.safeParse(payload);
+			if (parsed.success) {
+				void sendRuntimeMessage({ type: "SELF_HEAL_SNAPSHOT", payload: parsed.data }).catch(
+					() => undefined,
+				);
+			}
+		} catch {
+			return;
+		}
+	};
+	const idleWindow = window as Window & {
+		requestIdleCallback?: (callback: () => void, options?: { timeout: number }) => number;
+	};
+	if (idleWindow.requestIdleCallback) {
+		idleWindow.requestIdleCallback(capture, { timeout: 1_000 });
+	} else {
+		setTimeout(capture, 0);
+	}
+}
 
 async function configureSelectorDebug(harvester: BatchHarvester): Promise<void> {
 	if (!import.meta.env.DEV) {
@@ -107,7 +214,7 @@ export default defineContentScript({
 		if (isExcludedUrl(initialPageUrl, bundledExclusions)) {
 			return;
 		}
-		let exclusions: typeof bundledExclusions = bundledExclusions;
+		let exclusions: ExclusionsConfig = bundledExclusions;
 		let devSnapshotModule: typeof import("../src/utils/devSnapshot") | null = null;
 		const createSnapshotTracker = (
 			amazonSelectors: Awaited<ReturnType<typeof loadSelectors>>["amazon_in"],
@@ -122,19 +229,47 @@ export default defineContentScript({
 		const createDevHarvesterHooks = (
 			snapshotTracker: ReturnType<typeof createSnapshotTracker>,
 		) =>
-			import.meta.env.DEV && snapshotTracker
+			import.meta.env.DEV
 				? {
-						onDevCardProcessed: (
-							card: Element,
-							item: import("@daam/contracts").ProductIngestItem | null,
-							source: "search" | "carousel",
-						) => snapshotTracker.recordCard(card, item, source),
-						onDevCardError: (
-							card: Element,
-							source: "search" | "carousel",
-							error: unknown,
-						) => snapshotTracker.recordCardError(card, source, error),
-						onDevExtractionCycleComplete: () => snapshotTracker.completeCardCycle(),
+						...(snapshotTracker
+							? {
+									onDevCardProcessed: (
+										card: Element,
+										item: import("@daam/contracts").ProductIngestItem | null,
+										source: "search" | "carousel",
+									) => snapshotTracker.recordCard(card, item, source),
+									onDevCardError: (
+										card: Element,
+										source: "search" | "carousel",
+										error: unknown,
+									) => snapshotTracker.recordCardError(card, source, error),
+									onDevExtractionCycleComplete: () =>
+										snapshotTracker.completeCardCycle(),
+								}
+							: {}),
+						onDevDebugOverlayUpdate: (
+							extractedCards: Element[],
+							failedCards: Element[],
+							capturedIds: Set<string>,
+						) => {
+							void import("../src/dev/amazonSelectorDebug").then(
+								({ updateAmazonSelectorDebug }) => {
+									updateAmazonSelectorDebug(
+										document,
+										extractedCards,
+										failedCards,
+										capturedIds,
+									);
+								},
+							);
+						},
+						onDevDebugOverlayClear: () => {
+							void import("../src/dev/amazonSelectorDebug").then(
+								({ clearAmazonSelectorDebug }) => {
+									clearAmazonSelectorDebug(document);
+								},
+							);
+						},
 					}
 				: {};
 		const parsedInitialUrl = new URL(initialPageUrl);
@@ -160,15 +295,20 @@ export default defineContentScript({
 				}
 				devSnapshotModule = await import("../src/utils/devSnapshot");
 			}
-			const selectors = (await loadSelectors()).amazon_in;
+			const selectorConfig = await loadSelectors();
+			const selectors = selectorConfig.amazon_in;
+			const adapter = new AmazonInAdapter(selectors);
+			const selectorVersion = getActiveSelectorVersion();
 			const snapshotTracker = createSnapshotTracker(selectors);
 			if (import.meta.env.DEV && snapshotTracker && devSnapshotModule) {
 				devSnapshotModule.registerManualCaptureHotkey(snapshotTracker);
 			}
 			const harvester = new BatchHarvester({
+				adapter,
 				pageType: "listing",
-				searchSelectors: selectors.search,
-				carouselSelectors: isBestsellerPage ? selectors.carousel : undefined,
+				enableCarousels: isBestsellerPage,
+				selectorVersion,
+				isExcludedUrl: (url) => adapter.isExcluded(new URL(url), exclusions),
 				...createDevHarvesterHooks(snapshotTracker),
 			});
 			harvester.start();
@@ -215,6 +355,20 @@ export default defineContentScript({
 				if (!isRecord(message) || typeof message.type !== "string") {
 					return;
 				}
+				if (message.type === "REQUEST_SCOPED_SNAPSHOT") {
+					const requested = RequestedSnapshotSchema.safeParse(message.requestedSnapshot);
+					if (requested.success) {
+						queueRequestedSnapshot(
+							requested.data,
+							harvester,
+							adapter,
+							selectors,
+							selectorVersion,
+							exclusions,
+						);
+					}
+					return;
+				}
 				if (message.type === "READ_PAGE_DIAGNOSTIC" && isAmazonListingUrl(location.href)) {
 					return diagnostic;
 				}
@@ -250,7 +404,10 @@ export default defineContentScript({
 		if (import.meta.env.DEV) {
 			devSnapshotModule = await import("../src/utils/devSnapshot");
 		}
-		const selectors = (await selectorsPromise).amazon_in;
+		const selectorConfig = await selectorsPromise;
+		const selectors = selectorConfig.amazon_in;
+		const adapter = new AmazonInAdapter(selectors);
+		const selectorVersion = getActiveSelectorVersion();
 		const snapshotTracker = createSnapshotTracker(selectors);
 		if (import.meta.env.DEV && snapshotTracker && devSnapshotModule) {
 			devSnapshotModule.registerManualCaptureHotkey(snapshotTracker);
@@ -261,9 +418,12 @@ export default defineContentScript({
 			document.querySelector<HTMLInputElement>("input#ASIN, input[name='ASIN']")?.value ??
 			null;
 		const carouselHarvester = new BatchHarvester({
+			adapter,
 			pageType: "pdp",
-			carouselSelectors: selectors.carousel,
+			enableCarousels: true,
 			mainProductId: initialMainProductId,
+			selectorVersion,
+			isExcludedUrl: (url) => adapter.isExcluded(new URL(url), exclusions),
 			...createDevHarvesterHooks(snapshotTracker),
 		});
 		carouselHarvester.start();
@@ -325,7 +485,7 @@ export default defineContentScript({
 			extractedPayload,
 			pageUrl: location.href,
 			errorCode: "UNKNOWN",
-			selectorVersion: SELECTOR_VERSION,
+			selectorVersion,
 		});
 		const inspectPage = async () => {
 			try {

@@ -1,3 +1,4 @@
+import { LocationKeySchema } from "@daam/contracts";
 import { NextResponse } from "next/server";
 import { getProductIntelligence } from "@/src/db/queries";
 import { logger } from "@/src/logger";
@@ -14,13 +15,24 @@ interface ProductHistoryRouteContext {
 }
 
 export async function GET(
-	_request: Request,
+	request: Request,
 	context: ProductHistoryRouteContext,
 ): Promise<Response> {
 	const { platform, id } = await context.params;
+	const rawLocationKey = new URL(request.url).searchParams.get("locationKey");
+	const parsedLocationKey = rawLocationKey
+		? LocationKeySchema.safeParse(rawLocationKey)
+		: null;
+	if (parsedLocationKey && !parsedLocationKey.success) {
+		return NextResponse.json(
+			{ error: "Invalid locationKey parameter." },
+			{ status: 400, headers: { "Cache-Control": "no-store" } },
+		);
+	}
+	const locationKey = parsedLocationKey?.success ? parsedLocationKey.data : null;
 
 	try {
-		const intelligence = await getProductIntelligence(platform, id);
+		const intelligence = await getProductIntelligence(platform, id, locationKey);
 
 		if (!intelligence) {
 			return NextResponse.json(

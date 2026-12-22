@@ -1,0 +1,2 @@
+ALTER TABLE "price_history" ADD COLUMN "location_key" text;--> statement-breakpoint
+CREATE INDEX "price_history_product_location_recorded_at_idx" ON "price_history" USING btree ("product_id","location_key","recorded_at" DESC NULLS LAST);

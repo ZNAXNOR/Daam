@@ -6,6 +6,10 @@ import { fileURLToPath } from "node:url";
 const rootEnvPath = resolve(dirname(fileURLToPath(import.meta.url)), "../../../..", ".env");
 config({ path: rootEnvPath });
 
+if (process.env.NODE_ENV === "production" && process.env.ALLOW_PROD_SEED !== "true") {
+	throw new Error("Refusing to seed production data without ALLOW_PROD_SEED=true.");
+}
+
 const { db } = await import("./index");
 const { platforms, priceHistory, products, sellers } = await import("./schema");
 

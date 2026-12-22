@@ -97,7 +97,10 @@ function readImageUrl(root: Element, selectors?: string[]): string | null {
 		return null;
 	}
 	try {
-		const url = new URL(rawUrl, location.href);
+		const baseHref =
+			root.ownerDocument?.location?.href ??
+			(typeof location !== "undefined" ? location.href : "https://www.amazon.in/");
+		const url = new URL(rawUrl, baseHref);
 		return url.protocol === "https:" || url.protocol === "http:" ? url.toString() : null;
 	} catch {
 		return null;

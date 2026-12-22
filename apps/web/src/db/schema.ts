@@ -2,6 +2,7 @@ import {
 	boolean,
 	index,
 	integer,
+	jsonb,
 	pgEnum,
 	pgTable,
 	real,
@@ -11,6 +12,12 @@ import {
 } from "drizzle-orm/pg-core";
 
 export const sellerTypeEnum = pgEnum("seller_type", ["platform", "third_party", "unknown"]);
+export const issueStatusEnum = pgEnum("issue_status", [
+	"DETECTED",
+	"SNAPSHOT_REQUESTED",
+	"SNAPSHOT_CAPTURED",
+	"RESOLVED",
+]);
 
 export const platforms = pgTable("platforms", {
 	id: integer().primaryKey().generatedAlwaysAsIdentity(),
@@ -38,6 +45,9 @@ export const products = pgTable(
 		brand: text(),
 		categoryPath: text("category_path").array(),
 		imageUrl: text("image_url"),
+		lastSeenAt: timestamp("last_seen_at", { withTimezone: true, mode: "date" })
+			.notNull()
+			.defaultNow(),
 	},
 	(table) => [uniqueIndex("products_platform_product_idx").on(table.platformId, table.productId)],
 );
@@ -76,6 +86,7 @@ export const priceHistory = pgTable(
 		salesRank: integer("sales_rank"),
 		rating: real(),
 		reviewCount: integer("review_count"),
+		locationKey: text("location_key"),
 		recordedAt: timestamp("recorded_at", {
 			withTimezone: true,
 			mode: "date",
@@ -86,6 +97,11 @@ export const priceHistory = pgTable(
 	(table) => [
 		index("price_history_product_recorded_at_idx").on(
 			table.productId,
+			table.recordedAt.desc(),
+		),
+		index("price_history_product_location_recorded_at_idx").on(
+			table.productId,
+			table.locationKey,
 			table.recordedAt.desc(),
 		),
 	],
@@ -100,6 +116,24 @@ export const reportedIssues = pgTable(
 		asin: text(),
 		issueNumber: integer("issue_number").notNull(),
 		issueUrl: text("issue_url").notNull(),
+		status: issueStatusEnum().notNull().default("DETECTED"),
+		routePattern: text("route_pattern"),
+		selectorVersion: text("selector_version"),
+		errorType: text("error_type", {
+			enum: ["ZERO_EXTRACTION", "LOW_COVERAGE", "PARTIAL_DROP", "MANUAL_REPORT"],
+		}),
+		installHashes: jsonb("install_hashes").$type<string[]>().notNull().default([]),
+		snapshotRequestedAt: timestamp("snapshot_requested_at", {
+			withTimezone: true,
+			mode: "date",
+		}),
+		domSnippet: text("dom_snippet"),
+		diagnosticsJson: jsonb("diagnostics_json").$type<Record<string, unknown>>(),
+		telegramNotifiedAt: timestamp("telegram_notified_at", {
+			withTimezone: true,
+			mode: "date",
+		}),
+		resolvedAt: timestamp("resolved_at", { withTimezone: true, mode: "date" }),
 		hitCount: integer("hit_count").notNull().default(1),
 		createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
 			.notNull()

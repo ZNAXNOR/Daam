@@ -1,4 +1,4 @@
-import type { StorePlatform } from "./product";
+import { StorePlatformSchema, type StorePlatform } from "./product";
 
 export interface ExtractorReportRequest {
 	platform: StorePlatform;
@@ -15,19 +15,6 @@ export interface ExtractorReportResponse {
 	issueUrl: string;
 }
 
-const STORE_PLATFORMS: StorePlatform[] = [
-	"amazon_in",
-	"amazon_com",
-	"amazon_uk",
-	"amazon_de",
-	"amazon_ca",
-	"amazon_jp",
-	"amazon_au",
-	"flipkart",
-	"walmart",
-	"target",
-];
-
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
 }
@@ -35,8 +22,7 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 export function isExtractorReportRequest(value: unknown): value is ExtractorReportRequest {
 	return (
 		isRecord(value) &&
-		typeof value.platform === "string" &&
-		STORE_PLATFORMS.includes(value.platform as StorePlatform) &&
+		StorePlatformSchema.safeParse(value.platform).success &&
 		(value.asin === undefined || typeof value.asin === "string") &&
 		typeof value.url === "string" &&
 		typeof value.failureReason === "string" &&

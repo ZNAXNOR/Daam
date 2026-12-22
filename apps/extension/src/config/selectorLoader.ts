@@ -1,14 +1,24 @@
+import { SelectorsConfigSchema } from "@daam/contracts";
 import bundledSelectors from "./selectors.json";
 
 const SELECTORS_CACHE_KEY = "daam_selectors_cache";
 const SELECTORS_TTL_MS = 24 * 60 * 60 * 1000;
 
 type SelectorGroups = typeof bundledSelectors;
+type ActiveSelectors = Omit<SelectorGroups, "version"> & {
+	version: string;
+};
 
 interface CachedSelectors {
-	selectors: SelectorGroups;
+	selectors: ActiveSelectors;
 	fetchedAt: number;
 }
+
+if (!SelectorsConfigSchema.safeParse(bundledSelectors).success) {
+	throw new Error("Bundled selector configuration is invalid.");
+}
+const BUNDLED_SELECTORS: ActiveSelectors = bundledSelectors;
+let activeSelectorVersion = BUNDLED_SELECTORS.version;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null;
@@ -18,6 +28,7 @@ function matchesSelectorShape(template: unknown, candidate: unknown): boolean {
 	if (Array.isArray(template)) {
 		return (
 			Array.isArray(candidate) &&
+			candidate.length <= 100 &&
 			candidate.every((selector) => typeof selector === "string")
 		);
 	}
@@ -33,15 +44,13 @@ function matchesSelectorShape(template: unknown, candidate: unknown): boolean {
 	);
 }
 
-function isSelectorGroups(value: unknown): value is SelectorGroups {
-	if (!isRecord(value)) {
+function isActiveSelectors(value: unknown): value is ActiveSelectors {
+	if (!SelectorsConfigSchema.safeParse(value).success || !isRecord(value)) {
 		return false;
 	}
-
-	return Object.entries(bundledSelectors).every(([platform, localGroup]) => {
-		const remoteGroup = value[platform];
-		return matchesSelectorShape(localGroup, remoteGroup);
-	});
+	return Object.entries(bundledSelectors)
+		.filter(([platform]) => platform !== "version" && platform !== "schemaVersion")
+		.every(([platform, localGroup]) => matchesSelectorShape(localGroup, value[platform]));
 }
 
 function isCachedSelectors(value: unknown): value is CachedSelectors {
@@ -49,11 +58,20 @@ function isCachedSelectors(value: unknown): value is CachedSelectors {
 		isRecord(value) &&
 		typeof value.fetchedAt === "number" &&
 		Number.isFinite(value.fetchedAt) &&
-		isSelectorGroups(value.selectors)
+		isActiveSelectors(value.selectors)
 	);
 }
 
-export async function loadSelectors(): Promise<SelectorGroups> {
+function setActiveSelectors(value: ActiveSelectors): ActiveSelectors {
+	activeSelectorVersion = value.version;
+	return value;
+}
+
+export function getActiveSelectorVersion(): string {
+	return activeSelectorVersion;
+}
+
+export async function loadSelectors(): Promise<ActiveSelectors> {
 	try {
 		const stored = await browser.storage.local.get(SELECTORS_CACHE_KEY);
 		const cached = stored[SELECTORS_CACHE_KEY];
@@ -62,7 +80,7 @@ export async function loadSelectors(): Promise<SelectorGroups> {
 			Date.now() - cached.fetchedAt >= 0 &&
 			Date.now() - cached.fetchedAt < SELECTORS_TTL_MS
 		) {
-			return cached.selectors;
+			return setActiveSelectors(cached.selectors);
 		}
 	} catch {}
 
@@ -84,19 +102,19 @@ export async function loadSelectors(): Promise<SelectorGroups> {
 			throw new Error(`Selector request failed with status ${response.status}.`);
 		}
 
-		const selectors: unknown = await response.json();
-		if (!isSelectorGroups(selectors)) {
+		const remote: unknown = await response.json();
+		if (!isActiveSelectors(remote)) {
 			throw new Error("Remote selector configuration has an invalid shape.");
 		}
 
 		try {
 			await browser.storage.local.set({
-				[SELECTORS_CACHE_KEY]: { selectors, fetchedAt: Date.now() },
+				[SELECTORS_CACHE_KEY]: { selectors: remote, fetchedAt: Date.now() },
 			});
 		} catch {}
 
-		return selectors;
+		return setActiveSelectors(remote);
 	} catch {
-		return bundledSelectors;
+		return setActiveSelectors(BUNDLED_SELECTORS);
 	}
 }

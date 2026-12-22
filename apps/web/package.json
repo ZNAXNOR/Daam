@@ -8,6 +8,7 @@
 		"build": "next build",
 		"start": "next start",
 		"compile": "tsc --noEmit",
+		"test": "vitest run",
 		"db:generate": "drizzle-kit generate",
 		"db:migrate": "drizzle-kit migrate",
 		"db:push": "drizzle-kit push",

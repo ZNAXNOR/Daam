@@ -1,6 +1,8 @@
 import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
+
+// Deprecated: normal development runs the authenticated collector in WXT's Vite server.
 
 interface SnapshotMeta {
 	url: string;
@@ -33,6 +35,7 @@ interface SnapshotDiagnostics {
 	totalUniqueAsins: number;
 	matchedCardCount: number;
 	missingFieldsCount: number;
+	truncated: boolean;
 	sampleExtractedItems: SnapshotItem[];
 	errors: SnapshotError[];
 }
@@ -55,10 +58,9 @@ type ApiResponse = { success: true; issueId: string } | { error: string };
 
 const HOST = "127.0.0.1";
 const PORT = 4567;
-const MAX_BODY_BYTES = 8 * 1024 * 1024;
-const MAX_ISSUE_ID_LENGTH = 180;
+const MAX_BODY_BYTES = 2 * 1024 * 1024;
 const SNAPSHOT_ROOT = resolve(process.cwd(), ".debug-snapshots");
-const ISSUE_ID_PATTERN = /^[a-z0-9]+(?:[_-]{1,2}[a-z0-9]+)*$/i;
+const ISSUE_ID_PATTERN = /^[a-z0-9_-]{1,100}$/;
 
 class RequestError extends Error {
 	constructor(
@@ -78,11 +80,34 @@ function isString(value: unknown): value is string {
 }
 
 function isSafeIssueId(value: unknown): value is string {
+	return typeof value === "string" && ISSUE_ID_PATTERN.test(value);
+}
+
+function isLoopbackAddress(address: string | undefined): boolean {
 	return (
-		typeof value === "string" &&
-		value.length <= MAX_ISSUE_ID_LENGTH &&
-		ISSUE_ID_PATTERN.test(value)
+		address === "127.0.0.1" ||
+		address === "::1" ||
+		address === "::ffff:127.0.0.1"
 	);
+}
+
+function isAllowedOrigin(origin: string | undefined): boolean {
+	if (!origin) {
+		return true;
+	}
+	if (/^(?:chrome|moz)-extension:\/\/[a-z0-9-]+$/i.test(origin)) {
+		return true;
+	}
+	try {
+		const url = new URL(origin);
+		return (
+			url.protocol === "http:" &&
+			(url.hostname === "127.0.0.1" || url.hostname === "localhost") &&
+			url.origin === origin
+		);
+	} catch {
+		return false;
+	}
 }
 
 function isSnapshotMeta(value: unknown): value is SnapshotMeta {
@@ -120,6 +145,7 @@ function isSnapshotDiagnostics(value: unknown): value is SnapshotDiagnostics {
 		Number.isFinite(value.matchedCardCount) &&
 		typeof value.missingFieldsCount === "number" &&
 		Number.isFinite(value.missingFieldsCount) &&
+		typeof value.truncated === "boolean" &&
 		Array.isArray(value.sampleExtractedItems) &&
 		Array.isArray(value.errors) &&
 		value.errors.every(
@@ -158,7 +184,7 @@ async function readJsonBody(request: IncomingMessage): Promise<unknown> {
 		const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
 		totalBytes += buffer.length;
 		if (totalBytes > MAX_BODY_BYTES) {
-			throw new RequestError("Request body exceeds the 8 MB limit.", 413);
+			throw new RequestError("Request body exceeds the 2 MB limit.", 413);
 		}
 		chunks.push(buffer);
 	}
@@ -174,17 +200,29 @@ function writeJson(response: ServerResponse, statusCode: number, body: ApiRespon
 	response.end(JSON.stringify(body));
 }
 
-function setCorsHeaders(response: ServerResponse): void {
-	response.setHeader("Access-Control-Allow-Origin", "*");
-	response.setHeader("Access-Control-Allow-Methods", "POST, OPTIONS");
+function setCorsHeaders(request: IncomingMessage, response: ServerResponse): boolean {
+	const origin = request.headers.origin;
+	if (!isAllowedOrigin(origin)) {
+		return false;
+	}
+	response.setHeader("Vary", "Origin");
+	if (origin) {
+		response.setHeader("Access-Control-Allow-Origin", origin);
+	}
+	response.setHeader("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
 	response.setHeader("Access-Control-Allow-Headers", "Content-Type");
+	return true;
 }
 
 function getIssueDirectory(issueId: string): string {
 	if (!isSafeIssueId(issueId)) {
 		throw new RequestError("issueId contains unsupported characters.", 400);
 	}
-	return join(SNAPSHOT_ROOT, issueId);
+	const directory = resolve(SNAPSHOT_ROOT, issueId);
+	if (!directory.startsWith(`${SNAPSHOT_ROOT}${sep}`)) {
+		throw new RequestError("issueId is outside the snapshot directory.", 400);
+	}
+	return directory;
 }
 
 function createPrompt(snapshot: SnapshotRequest): string {
@@ -216,7 +254,14 @@ async function handleRequest(
 	request: IncomingMessage,
 	response: ServerResponse,
 ): Promise<void> {
-	setCorsHeaders(response);
+	if (!isLoopbackAddress(request.socket.remoteAddress)) {
+		writeJson(response, 403, { error: "Loopback connections only." });
+		return;
+	}
+	if (!setCorsHeaders(request, response)) {
+		writeJson(response, 403, { error: "Origin is not allowed." });
+		return;
+	}
 	if (request.method === "OPTIONS") {
 		response.writeHead(204);
 		response.end();
@@ -232,6 +277,11 @@ async function handleRequest(
 
 	if (request.method !== "POST") {
 		writeJson(response, 405, { error: "Method not allowed." });
+		return;
+	}
+	const contentLength = Number(request.headers["content-length"]);
+	if (Number.isFinite(contentLength) && contentLength > MAX_BODY_BYTES) {
+		writeJson(response, 413, { error: "Request body exceeds the 2 MB limit." });
 		return;
 	}
 

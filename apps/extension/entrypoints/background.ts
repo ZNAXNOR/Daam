@@ -1,21 +1,37 @@
 import type {
+	BatchTelemetry,
 	BatchIngestResponse,
 	ExtractorReportRequest,
 	ProductIntelligenceResponse,
 	ProductPayload,
 	ProductIngestItem,
+	RequestedSnapshot,
+	SelfHealSnapshotRequest,
 	StatsResponse,
 	StorePlatform,
 } from "@daam/contracts";
 import {
+	BATCH_ID_HEADER,
+	BatchTelemetrySchema,
 	BatchIngestRequestSchema,
 	BatchIngestResponseSchema,
+	INSTALL_ID_HEADER,
+	InstallIdSchema,
 	isExtractorReportResponse,
 	isProductIntelligenceResponse,
+	normalizeRoutePattern,
+	ProductIngestItemSchema,
+	RequestedSnapshotSchema,
+	SelfHealSnapshotRequestSchema,
+	StorePlatformSchema,
 } from "@daam/contracts";
-import bundledExclusions from "../src/config/exclusions.json";
-import { loadExclusions, isExcludedUrl } from "../src/config/exclusionLoader";
+import {
+	BUNDLED_EXCLUSIONS as bundledExclusions,
+	loadExclusions,
+	isExcludedUrl,
+} from "../src/config/exclusionLoader";
 import { loadSelectors } from "../src/config/selectorLoader";
+import { getActiveSelectorVersion } from "../src/config/selectorLoader";
 import {
 	isAmazonDiscoveryPage,
 	isAmazonListingPage,
@@ -23,6 +39,7 @@ import {
 	type PageDiagnostic,
 } from "../src/diagnostics";
 import type { BatchIngestMessage } from "../src/harvesting/messages";
+import type { SnapshotRequest } from "../src/utils/devSnapshot";
 import { logger } from "../src/logger";
 
 interface ProductMessage {
@@ -54,6 +71,22 @@ interface TriggerManualFetchMessage {
 	type: "TRIGGER_MANUAL_FETCH";
 }
 
+interface DevSnapshotSendMessage {
+	type: "DEV_SNAPSHOT_SEND";
+	payload: SnapshotRequest;
+}
+
+interface DevSnapshotResolveMessage {
+	type: "DEV_SNAPSHOT_RESOLVE";
+	issueId: string;
+	sessionId: string;
+}
+
+interface SelfHealSnapshotSendMessage {
+	type: "SELF_HEAL_SNAPSHOT";
+	payload: SelfHealSnapshotRequest;
+}
+
 type DaamRuntimeMessage =
 	| ProductMessage
 	| BatchIngestMessage
@@ -61,7 +94,10 @@ type DaamRuntimeMessage =
 	| FetchProductIntelligenceMessage
 	| CancelProductIntelligenceMessage
 	| InspectActiveTabMessage
-	| TriggerManualFetchMessage;
+	| TriggerManualFetchMessage
+	| DevSnapshotSendMessage
+	| DevSnapshotResolveMessage
+	| SelfHealSnapshotSendMessage;
 
 const DEBOUNCE_MS = 5 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 12_000;
@@ -73,9 +109,10 @@ const PENDING_BATCH_QUEUE_KEY = "daam_pending_batches";
 const BATCH_REQUEST_ATTEMPTS = 5;
 const MIN_ALARM_DELAY_MS = 30_000;
 const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
+const DEV_SNAPSHOT_TIMEOUT_MS = 2_000;
 const API_URL = (import.meta.env.WXT_API_URL ?? "http://localhost:3000").replace(/\/$/, "");
-const SELECTOR_VERSION = "bundled-v1";
 const USER_CONTRIBUTIONS_KEY = "daam_user_contributions";
+const INSTALL_ID_KEY = "daam_install_id";
 
 const PLATFORM_DOMAINS: Partial<Record<StorePlatform, string>> = {
 	amazon_in: "amazon.in",
@@ -107,6 +144,9 @@ interface PendingBatch {
 	batchId: string;
 	platform: StorePlatform;
 	items: ProductIngestItem[];
+	telemetry?: BatchTelemetry;
+	sourceTabId?: number;
+	skippedCount?: number;
 	source: "pdp" | "search" | "carousel";
 	queuedAt: number;
 	attempts: number;
@@ -120,6 +160,133 @@ let pendingFlush: Promise<void> | null = null;
 let contributionUpdates = Promise.resolve();
 let pendingQueueUpdates = Promise.resolve();
 let pendingBatchQueueUpdates = Promise.resolve();
+let installIdPromise: Promise<string> | null = null;
+let devSnapshotUnavailableLogged = false;
+
+async function getInstallId(): Promise<string> {
+	if (!installIdPromise) {
+		const pending = (async () => {
+			const stored = await browser.storage.local.get(INSTALL_ID_KEY);
+			const existing = stored[INSTALL_ID_KEY];
+			const parsed = InstallIdSchema.safeParse(existing);
+			if (parsed.success) {
+				return parsed.data;
+			}
+			const installId = crypto.randomUUID();
+			await browser.storage.local.set({ [INSTALL_ID_KEY]: installId });
+			return installId;
+		})();
+		installIdPromise = pending.catch((error: unknown) => {
+			installIdPromise = null;
+			throw error;
+		});
+	}
+	return installIdPromise;
+}
+
+async function apiHeaders(headers?: HeadersInit): Promise<Headers> {
+	const result = new Headers(headers);
+	result.set(INSTALL_ID_HEADER, await getInstallId());
+	return result;
+}
+
+async function forwardDevSnapshot(
+	path: "snapshot" | "resolve",
+	payload: SnapshotRequest | { issueId: string; sessionId: string },
+): Promise<boolean> {
+	const baseUrl = import.meta.env.DAAM_DEV_SNAPSHOT_URL;
+	const token = import.meta.env.DAAM_DEV_SNAPSHOT_TOKEN;
+	if (!baseUrl || !token) {
+		return false;
+	}
+
+	try {
+		const body = JSON.stringify(payload);
+		if (new TextEncoder().encode(body).byteLength > 2 * 1024 * 1024) {
+			return false;
+		}
+		const response = await fetchWithTimeout(
+			`${baseUrl}/__daam_dev/${path}`,
+			{
+				method: "POST",
+				headers: {
+					"Content-Type": "application/json",
+					"X-Daam-Dev-Token": token,
+				},
+				body,
+			},
+			DEV_SNAPSHOT_TIMEOUT_MS,
+		);
+		if (!response.ok) {
+			throw new Error(`Dev snapshot middleware returned HTTP ${response.status}.`);
+		}
+		return true;
+	} catch {
+		if (!devSnapshotUnavailableLogged) {
+			devSnapshotUnavailableLogged = true;
+			console.debug("[Daam snapshot] Local Vite middleware is unavailable.");
+		}
+		return false;
+	}
+}
+
+async function requestScopedSnapshot(
+	tabId: number | undefined,
+	value: unknown,
+): Promise<void> {
+	const parsed = RequestedSnapshotSchema.safeParse(value);
+	if (tabId === undefined || !parsed.success) {
+		return;
+	}
+	try {
+		const tab = await browser.tabs.get(tabId);
+		if (!tab.url) {
+			return;
+		}
+		const url = new URL(tab.url);
+		const domain = PLATFORM_DOMAINS[parsed.data.platform];
+		if (
+			!domain ||
+			(url.hostname !== domain && !url.hostname.endsWith(`.${domain}`)) ||
+			normalizeRoutePattern(parsed.data.platform, url.pathname) !==
+				parsed.data.routePattern
+		) {
+			return;
+		}
+		await browser.tabs.sendMessage(tabId, {
+			type: "REQUEST_SCOPED_SNAPSHOT",
+			requestedSnapshot: parsed.data,
+		});
+	} catch {
+		return;
+	}
+}
+
+async function sendSelfHealSnapshot(payload: SelfHealSnapshotRequest): Promise<boolean> {
+	const parsed = SelfHealSnapshotRequestSchema.safeParse(payload);
+	if (!parsed.success) {
+		return false;
+	}
+	try {
+		const body = JSON.stringify(parsed.data);
+		if (new TextEncoder().encode(body).byteLength > 200 * 1024) {
+			return false;
+		}
+		const response = await fetchWithTimeout(
+			`${API_URL}/api/v1/telemetry/snapshot`,
+			{
+				method: "POST",
+				headers: await apiHeaders({ "Content-Type": "application/json" }),
+				body,
+				keepalive: true,
+			},
+			BATCH_REQUEST_TIMEOUT_MS,
+		);
+		return response.ok || response.status === 204;
+	} catch {
+		return false;
+	}
+}
 
 function delay(milliseconds: number): Promise<void> {
 	return new Promise((resolve) => setTimeout(resolve, milliseconds));
@@ -208,7 +375,10 @@ async function fetchWithTimeout(
 			signal: controller.signal,
 			cache: "no-store",
 		});
-		const body = await response.arrayBuffer();
+		const body =
+			response.status === 204 || response.status === 205 || response.status === 304
+				? null
+				: await response.arrayBuffer();
 		return new Response(body, {
 			status: response.status,
 			statusText: response.statusText,
@@ -288,10 +458,22 @@ function isPendingBatch(value: unknown): value is PendingBatch {
 	const batch = value as Partial<PendingBatch>;
 	return (
 		typeof batch.batchId === "string" &&
-		typeof batch.platform === "string" &&
+		StorePlatformSchema.safeParse(batch.platform).success &&
 		Array.isArray(batch.items) &&
-		batch.items.length > 0 &&
-		batch.items.length <= 20 &&
+		batch.items.length <= 60 &&
+		(batch.items.length > 0 ||
+			(batch.telemetry !== undefined &&
+				BatchTelemetrySchema.safeParse(batch.telemetry).success)) &&
+		(batch.telemetry === undefined ||
+			BatchTelemetrySchema.safeParse(batch.telemetry).success) &&
+		(batch.sourceTabId === undefined ||
+			(typeof batch.sourceTabId === "number" &&
+				Number.isSafeInteger(batch.sourceTabId) &&
+				batch.sourceTabId >= 0)) &&
+		(batch.skippedCount === undefined ||
+			(typeof batch.skippedCount === "number" &&
+				Number.isInteger(batch.skippedCount) &&
+				batch.skippedCount >= 0)) &&
 		(batch.source === "pdp" || batch.source === "search" || batch.source === "carousel") &&
 		typeof batch.queuedAt === "number" &&
 		Number.isFinite(batch.queuedAt) &&
@@ -361,14 +543,17 @@ async function deferIngestion(key: string, item: PendingIngestion): Promise<bool
 			30_000 * 2 ** Math.max(0, Math.min(attempts - 1, 4)),
 			MAX_RETRY_DELAY_MS,
 		);
+		if (attempts >= REQUEST_ATTEMPTS) {
+			delete queue[key];
+			return { willRetry: false, nextAttemptAt: Number.MAX_SAFE_INTEGER };
+		}
 		const next = {
 			...item,
 			attempts,
-			nextAttemptAt:
-				attempts < REQUEST_ATTEMPTS ? Date.now() + retryDelay : Number.MAX_SAFE_INTEGER,
+			nextAttemptAt: Date.now() + retryDelay,
 		};
 		queue[key] = next;
-		return { willRetry: attempts < REQUEST_ATTEMPTS, nextAttemptAt: next.nextAttemptAt };
+		return { willRetry: true, nextAttemptAt: next.nextAttemptAt };
 	});
 	if (result.willRetry) {
 		await scheduleRetry(result.nextAttemptAt);
@@ -381,7 +566,7 @@ async function requestPendingIngestion(payload: ProductPayload): Promise<Respons
 		try {
 			const response = await fetchWithTimeout(`${API_URL}/api/v1/ingest`, {
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
+				headers: await apiHeaders({ "Content-Type": "application/json" }),
 				body: JSON.stringify(payload),
 				keepalive: true,
 			});
@@ -514,17 +699,7 @@ async function flushPendingIngestions(): Promise<void> {
 			}
 		}
 
-		const remaining = Object.values(await readPendingQueue());
-		const nextRetry = remaining
-			.filter((item) => item.attempts < REQUEST_ATTEMPTS)
-			.map((item) => item.nextAttemptAt)
-			.filter((time) => Number.isFinite(time))
-			.sort((left, right) => left - right)[0];
-		if (nextRetry === undefined) {
-			await browser.alarms.clear(RETRY_ALARM);
-		} else {
-			await scheduleRetry(nextRetry);
-		}
+		await scheduleNextRetryFromQueues();
 	})();
 	pendingFlush = flush;
 	try {
@@ -548,7 +723,12 @@ function platformForUrl(
 	url: URL,
 	selectorGroups: Awaited<ReturnType<typeof loadSelectors>>,
 ): StorePlatform | null {
-	for (const platform of Object.keys(selectorGroups) as StorePlatform[]) {
+	for (const key of Object.keys(selectorGroups)) {
+		const parsedPlatform = StorePlatformSchema.safeParse(key);
+		if (!parsedPlatform.success) {
+			continue;
+		}
+		const platform = parsedPlatform.data;
 		const domain = PLATFORM_DOMAINS[platform];
 		if (domain && (url.hostname === domain || url.hostname.endsWith(`.${domain}`))) {
 			return platform;
@@ -635,12 +815,13 @@ async function reportFailedProduct(
 		return pending;
 	}
 
+	await loadSelectors();
 	const request: ExtractorReportRequest = {
 		platform: diagnostic.platform,
 		...(diagnostic.asin ? { asin: diagnostic.asin } : {}),
 		url: reportPageUrl(diagnostic.url),
 		failureReason: diagnostic.failureReason ?? "Price extraction failed.",
-		selectorVersion: SELECTOR_VERSION,
+		selectorVersion: getActiveSelectorVersion(),
 		domHints: diagnostic.domHints,
 	};
 	const reportTask = (async (): Promise<PageDiagnostic> => {
@@ -648,7 +829,7 @@ async function reportFailedProduct(
 		try {
 			const response = await fetchWithTimeout(`${API_URL}/api/v1/report`, {
 				method: "POST",
-				headers: { "Content-Type": "application/json" },
+				headers: await apiHeaders({ "Content-Type": "application/json" }),
 				body: JSON.stringify(request),
 			});
 			const result: unknown = await response.json().catch(() => null);
@@ -758,6 +939,28 @@ async function removePendingBatch(batchId: string): Promise<void> {
 	});
 }
 
+async function scheduleNextRetryFromQueues(): Promise<void> {
+	const [ingestions, batches] = await Promise.all([
+		readPendingQueue(),
+		readPendingBatches(),
+	]);
+	const nextRetry = [
+		...Object.values(ingestions)
+			.filter((item) => item.attempts < REQUEST_ATTEMPTS)
+			.map((item) => item.nextAttemptAt),
+		...Object.values(batches)
+			.filter((batch) => batch.attempts < BATCH_REQUEST_ATTEMPTS)
+			.map((batch) => batch.nextAttemptAt),
+	]
+		.filter(Number.isFinite)
+		.sort((left, right) => left - right)[0];
+	if (nextRetry === undefined) {
+		await browser.alarms.clear(RETRY_ALARM);
+	} else {
+		await scheduleRetry(nextRetry);
+	}
+}
+
 async function deferPendingBatch(batch: PendingBatch, retryDelay?: number): Promise<boolean> {
 	return updatePendingBatchQueue((queue) => {
 		const current = queue[batch.batchId];
@@ -766,6 +969,7 @@ async function deferPendingBatch(batch: PendingBatch, retryDelay?: number): Prom
 		}
 		const attempts = current.attempts + 1;
 		if (attempts >= BATCH_REQUEST_ATTEMPTS) {
+			delete queue[batch.batchId];
 			return false;
 		}
 		const delay = retryDelay ?? batchBackoff(attempts);
@@ -791,35 +995,121 @@ function retryAfterDelay(response: Response): number | null {
 		: null;
 }
 
-async function sendBatchIngestion(message: BatchIngestMessage): Promise<unknown> {
-	const parsedRequest = BatchIngestRequestSchema.safeParse({
-		platform: message.platform,
-		items: message.items,
-	});
-	if (!parsedRequest.success) {
+async function sendBatchIngestion(
+	message: BatchIngestMessage,
+	previouslySkippedCount = 0,
+	sourceTabId?: number,
+): Promise<unknown> {
+	const parsedPlatform = StorePlatformSchema.safeParse(message.platform);
+	const parsedTelemetry =
+		message.telemetry === undefined
+			? undefined
+			: BatchTelemetrySchema.safeParse(message.telemetry);
+	if (
+		!parsedPlatform.success ||
+		!Array.isArray(message.items) ||
+		message.items.length > 60 ||
+		(parsedTelemetry !== undefined && !parsedTelemetry.success)
+	) {
+		if (import.meta.env.DEV) {
+			console.warn("[Daam] Rejected invalid batch envelope.", {
+				platformValid: parsedPlatform.success,
+				itemCount: Array.isArray(message.items) ? message.items.length : null,
+			});
+		}
 		return { errorCode: "BATCH_INGEST_INVALID", verdicts: {} };
 	}
 
+	const validItems: ProductIngestItem[] = [];
+	const invalidItems: Array<{ index: number; issues: string[] }> = [];
+	for (const [index, rawItem] of message.items.entries()) {
+		const parsedItem = ProductIngestItemSchema.safeParse(rawItem);
+		const data = parsedItem.success ? parsedItem.data : null;
+		const priceValid =
+			data !== null &&
+			typeof data.dealPrice === "number" &&
+			Number.isInteger(data.dealPrice) &&
+			data.dealPrice > 0 &&
+			(data.mrp === undefined ||
+				data.mrp === null ||
+				(data.mrp > 0 && data.dealPrice <= data.mrp * 1.05)) &&
+			(data.couponDiscount === undefined ||
+				data.couponDiscount === null ||
+				data.couponDiscount <= data.dealPrice);
+		if (!parsedItem.success || !priceValid) {
+			invalidItems.push({
+				index,
+				issues: parsedItem.success
+					? ["dealPrice, mrp, or couponDiscount failed batch price validation"]
+					: parsedItem.error.issues.map(
+							(issue) => `${issue.path.join(".")}: ${issue.message}`,
+						),
+			});
+			continue;
+		}
+		validItems.push(parsedItem.data);
+	}
+
+	if (invalidItems.length > 0) {
+		console.warn("[Daam] Dropped invalid batch items before queueing.", {
+			items: invalidItems,
+		});
+	}
+	if (validItems.length === 0 && !parsedTelemetry?.success) {
+		return {
+			ingestedCount: 0,
+			skippedCount: invalidItems.length,
+			verdicts: {},
+		} satisfies BatchIngestResponse;
+	}
+	const requestBody = {
+		platform: parsedPlatform.data,
+		items: validItems,
+		...(parsedTelemetry?.success ? { telemetry: parsedTelemetry.data } : {}),
+	};
+	const parsedRequest = BatchIngestRequestSchema.safeParse(requestBody);
+	if (!parsedRequest.success) {
+		if (import.meta.env.DEV) {
+			console.warn("[Daam] Rejected normalized batch.", {
+				issues: parsedRequest.error.issues.map(
+					(issue) => `${issue.path.join(".")}: ${issue.message}`,
+				),
+			});
+		}
+		return { errorCode: "BATCH_INGEST_INVALID", verdicts: {} };
+	}
+
+	const firstItem = parsedRequest.data.items[0];
 	const source: PendingBatch["source"] =
-		parsedRequest.data.items[0]?.source === "search"
+		!firstItem || firstItem.source === "search"
 			? "search"
-			: parsedRequest.data.items[0]?.source === "carousel"
+			: firstItem.source === "carousel"
 				? "carousel"
 				: "pdp";
 	const sourceLabel = source === "search" ? "search" : source === "carousel" ? "carousel" : "PDP";
 	const batchId = message.batchId ?? crypto.randomUUID();
 	const queuedAt = Date.now();
-	await updatePendingBatchQueue((queue) => {
+	const queueInfo = await updatePendingBatchQueue((queue) => {
 		queue[batchId] ??= {
 			batchId,
 			platform: message.platform,
 			items: parsedRequest.data.items,
+			...(parsedRequest.data.telemetry
+				? { telemetry: parsedRequest.data.telemetry }
+				: {}),
+			...(sourceTabId === undefined ? {} : { sourceTabId }),
+			skippedCount: previouslySkippedCount + invalidItems.length,
 			source,
 			queuedAt,
 			attempts: 0,
 			nextAttemptAt: queuedAt,
 		};
+		return {
+			skippedCount: queue[batchId]?.skippedCount ?? previouslySkippedCount + invalidItems.length,
+			sourceTabId: queue[batchId]?.sourceTabId,
+		};
 	});
+	const skippedCount = queueInfo.skippedCount;
 	try {
 		await setSyncStatus(
 			"pushing",
@@ -829,10 +1119,10 @@ async function sendBatchIngestion(message: BatchIngestMessage): Promise<unknown>
 			`${API_URL}/api/v1/ingest/batch`,
 			{
 				method: "POST",
-				headers: {
+				headers: await apiHeaders({
 					"Content-Type": "application/json",
-					"X-Daam-Batch-Id": batchId,
-				},
+					[BATCH_ID_HEADER]: batchId,
+				}),
 				body: JSON.stringify(parsedRequest.data),
 				keepalive: true,
 			},
@@ -847,13 +1137,19 @@ async function sendBatchIngestion(message: BatchIngestMessage): Promise<unknown>
 				response.status === 422 ||
 				response.status === 415
 			) {
+				const details: unknown = await response.json().catch(() => null);
+				console.warn("[Daam] Non-retryable batch rejection.", {
+					status: response.status,
+					details,
+				});
 				await removePendingBatch(batchId);
-				await setSyncStatus("error", `Batch rejected (${response.status})`);
+				await setSyncStatus("error", `Batch rejected (${response.status}); not retried`);
 				return { errorCode: "BATCH_INGEST_REJECTED", verdicts: {} };
 			}
+			let willRetry = false;
 			if (batch) {
 				const retryDelay = retryAfterDelay(response);
-				const willRetry = await deferPendingBatch(batch, retryDelay ?? undefined);
+				willRetry = await deferPendingBatch(batch, retryDelay ?? undefined);
 				if (willRetry) {
 					await scheduleRetry(
 						Date.now() + (retryDelay ?? batchBackoff(batch.attempts + 1)),
@@ -862,9 +1158,11 @@ async function sendBatchIngestion(message: BatchIngestMessage): Promise<unknown>
 			}
 			await setSyncStatus(
 				"error",
-				response.status === 429
-					? "Rate limited; retrying"
-					: `Batch sync error (${response.status})`,
+				willRetry
+					? response.status === 429
+						? "Rate limited; retrying"
+						: `Batch sync error (${response.status}); retrying`
+					: `Batch sync failed (${response.status}); retry limit reached`,
 			);
 			return { errorCode: "BATCH_INGEST_REJECTED", verdicts: {} };
 		}
@@ -872,11 +1170,20 @@ async function sendBatchIngestion(message: BatchIngestMessage): Promise<unknown>
 		const result = BatchIngestResponseSchema.safeParse(await response.json());
 		if (!result.success) {
 			logger.dataFetchFailed();
+			await removePendingBatch(batchId);
+			if (import.meta.env.DEV) {
+				console.warn("[Daam] Discarded invalid batch response.", {
+					issues: result.error.issues.map(
+						(issue) => `${issue.path.join(".")}: ${issue.message}`,
+					),
+				});
+			}
 			await setSyncStatus("error", "Batch response was invalid");
 			return { errorCode: "BATCH_INGEST_INVALID_RESPONSE", verdicts: {} };
 		}
 
 		await removePendingBatch(batchId);
+		await requestScopedSnapshot(queueInfo.sourceTabId, result.data.requestedSnapshot);
 		await setSyncStatus(
 			"pushed",
 			`Indexed ${result.data.ingestedCount} items from ${sourceLabel}`,
@@ -888,23 +1195,31 @@ async function sendBatchIngestion(message: BatchIngestMessage): Promise<unknown>
 				logger.contributionUpdateFailed();
 			}
 		}
-		return result.data satisfies BatchIngestResponse;
+		return {
+			...result.data,
+			skippedCount: result.data.skippedCount + skippedCount,
+		} satisfies BatchIngestResponse;
 	} catch (error) {
 		if (import.meta.env.DEV) {
 			console.warn("[Daam] Batch ingestion request failed.", error);
 		}
 		logger.dataSendFailed();
 		const batch = (await readPendingBatches())[batchId];
+		let willRetry = false;
 		if (batch) {
-			const willRetry = await deferPendingBatch(batch);
+			willRetry = await deferPendingBatch(batch);
 			if (willRetry) {
 				await scheduleRetry(Date.now() + batchBackoff(batch.attempts + 1));
 			}
 		}
 		const message =
 			error instanceof Error && error.name === "AbortError"
-				? "Batch sync timed out; retrying"
-				: "Batch sync failed; retrying";
+				? willRetry
+					? "Batch sync timed out; retrying"
+					: "Batch sync timed out; retry limit reached"
+				: willRetry
+					? "Batch sync failed; retrying"
+					: "Batch sync failed; retry limit reached";
 		await setSyncStatus("error", message);
 		return { errorCode: "BATCH_INGEST_FAILED", verdicts: {} };
 	}
@@ -925,7 +1240,9 @@ async function flushPendingBatchQueue(): Promise<void> {
 		batchId: due.batchId,
 		platform: due.platform,
 		items: due.items,
-	});
+		...(due.telemetry ? { telemetry: due.telemetry } : {}),
+	}, due.skippedCount ?? 0, due.sourceTabId);
+	await scheduleNextRetryFromQueues();
 }
 
 export default defineBackground(() => {
@@ -939,12 +1256,26 @@ export default defineBackground(() => {
 		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	});
 	browser.runtime.onInstalled.addListener(() => {
+		void getInstallId().catch(() => logger.dataSendFailed());
 		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	});
 
-	browser.runtime.onMessage.addListener(async (message: DaamRuntimeMessage) => {
+	browser.runtime.onMessage.addListener(
+		async (message: DaamRuntimeMessage, sender) => {
+		if (import.meta.env.DEV && message.type === "DEV_SNAPSHOT_SEND") {
+			return forwardDevSnapshot("snapshot", message.payload);
+		}
+		if (import.meta.env.DEV && message.type === "DEV_SNAPSHOT_RESOLVE") {
+			return forwardDevSnapshot("resolve", {
+				issueId: message.issueId,
+				sessionId: message.sessionId,
+			});
+		}
 		if (message.type === "INGEST_BATCH") {
-			return sendBatchIngestion(message);
+			return sendBatchIngestion(message, 0, sender.tab?.id);
+		}
+		if (message.type === "SELF_HEAL_SNAPSHOT") {
+			return sendSelfHealSnapshot(message.payload);
 		}
 		if (message.type === "FETCH_GLOBAL_STATS") {
 			return fetchGlobalStats();
@@ -1013,5 +1344,6 @@ export default defineBackground(() => {
 		}
 
 		return enqueueIngestion(message.payload);
-	});
+		},
+	);
 });

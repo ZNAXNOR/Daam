@@ -1,4 +1,6 @@
 {
+	"version": "2026.12.1",
+	"schemaVersion": 1,
 	"amazon_in": {
 		"asin": ["input#ASIN", "input[name='ASIN']", "[data-asin]"],
 		"title": ["#productTitle", "#title"],

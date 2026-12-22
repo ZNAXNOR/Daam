@@ -26,16 +26,16 @@ export type ChipState =
 const CHIP_STYLES = `
 	${DAAM_TOKENS}
 	.daam-chip {
-		display: inline-flex; min-height: 38px; max-width: min(280px, calc(100vw - 16px));
-		align-items: center; gap: 9px; padding: 5px 12px; border: 1px solid var(--daam-border);
+		display: inline-flex; box-sizing: border-box; min-height: 32px; max-width: min(280px, calc(100vw - 16px));
+		align-items: center; gap: 9px; padding: 2px 12px; border: 1px solid var(--daam-border);
 		border-radius: var(--daam-radius); background: var(--daam-bg); color: var(--daam-fg);
 		font: inherit; text-align: left; cursor: pointer; box-shadow: 0 1px 3px rgb(23 35 27 / 10%);
 	}
 	.daam-chip:hover { border-color: var(--daam-neutral); }
 	.daam-chip:focus-visible { outline: 2px solid var(--daam-neutral); outline-offset: 2px; }
-	.daam-chip-copy { display: flex; min-width: 0; flex-direction: column; line-height: 1.15; }
+	.daam-chip-copy { display: flex; min-width: 0; flex-direction: column; line-height: 1.1; }
 	.daam-chip-title { overflow: hidden; max-width: 230px; font-size: 12px; font-weight: 700; text-overflow: ellipsis; white-space: nowrap; }
-	.daam-chip-subtitle { overflow: hidden; max-width: 230px; margin-top: 3px; color: var(--daam-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
+	.daam-chip-subtitle { overflow: hidden; max-width: 230px; margin-top: 2px; color: var(--daam-muted); font-size: 11px; text-overflow: ellipsis; white-space: nowrap; }
 	.daam-status { width: 8px; height: 8px; flex: 0 0 8px; border-radius: 50%; background: var(--daam-neutral); }
 	.daam-status[data-tone="positive"] { background: var(--daam-positive); }
 	.daam-status[data-tone="warning"] { background: var(--daam-warning); }

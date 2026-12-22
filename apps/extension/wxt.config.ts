@@ -1,7 +1,9 @@
 import { defineConfig } from "wxt";
 import tailwindcss from "@tailwindcss/vite";
+import { randomBytes } from "node:crypto";
 import path from "node:path";
 import fs from "node:fs";
+import { snapshotMiddleware } from "./src/dev/snapshotMiddleware";
 
 const AMAZON_DOMAINS = [
 	"https://*.amazon.in/*",
@@ -24,23 +26,34 @@ function readEnvValue(envPath: string, key: string): string | undefined {
 	return match?.[1]?.trim().replace(/^['"]|['"]$/g, "");
 }
 
-const apiUrl =
+const apiUrl = (
 	readEnvValue(path.join(envDir, ".env"), "WXT_API_URL") ??
 	readEnvValue(path.join(__dirname, ".env"), "WXT_API_URL") ??
-	"http://localhost:3002";
+	"http://localhost:3002"
+).replace(/\/$/, "");
 const apiOrigin = new URL(apiUrl).origin;
 const selectorsUrl =
 	readEnvValue(path.join(envDir, ".env"), "WXT_SELECTORS_URL") ??
 	readEnvValue(path.join(__dirname, ".env"), "WXT_SELECTORS_URL") ??
-	"https://raw.githubusercontent.com/ZNAXNOR/Daam/refs/heads/Dev/Plugin/apps/extension/src/config/selectors.json";
+	`${apiUrl}/api/v1/config/selectors`;
 const exclusionsUrl =
 	readEnvValue(path.join(envDir, ".env"), "WXT_EXCLUSIONS_URL") ??
 	readEnvValue(path.join(__dirname, ".env"), "WXT_EXCLUSIONS_URL") ??
-	"https://raw.githubusercontent.com/ZNAXNOR/Daam/refs/heads/Dev/Plugin/apps/extension/src/config/exclusions.json";
+	`${apiUrl}/api/v1/config/exclusions`;
+const DEV_SNAPSHOT_PORT = 3000;
+let devSessionToken: string | undefined;
 
 // See https://wxt.dev/api/reference/wxt/interfaces/inlineconfig.html
 export default defineConfig({
-	manifest: {
+	dev: {
+		server: {
+			host: "127.0.0.1",
+			port: DEV_SNAPSHOT_PORT,
+			strictPort: true,
+			origin: "http://127.0.0.1",
+		},
+	},
+	manifest: (env) => ({
 		name: "Daam — Price Intelligence",
 		description: "Crowdsourced price verification and fake-discount detector.",
 		permissions: ["storage", "alarms", "tabs"],
@@ -49,9 +62,19 @@ export default defineConfig({
 			...AMAZON_DOMAINS,
 			"*://*.flipkart.com/*",
 			"https://raw.githubusercontent.com/*",
+			...(env.command === "serve"
+				? ["http://127.0.0.1/*", "http://localhost/*"]
+				: []),
 		],
-	},
+	}),
 	vite: (env) => {
+		const isDevServer = env.command === "serve";
+		const devSnapshotToken = isDevServer
+			? (devSessionToken ??= randomBytes(32).toString("hex"))
+			: undefined;
+		const devSnapshotUrl = isDevServer
+			? `http://127.0.0.1:${DEV_SNAPSHOT_PORT}`
+			: undefined;
 		return {
 			envDir,
 			envPrefix: ["WXT_"],
@@ -59,8 +82,24 @@ export default defineConfig({
 				"import.meta.env.WXT_API_URL": JSON.stringify(apiUrl),
 				"import.meta.env.WXT_SELECTORS_URL": JSON.stringify(selectorsUrl),
 				"import.meta.env.WXT_EXCLUSIONS_URL": JSON.stringify(exclusionsUrl),
+				...(isDevServer
+					? {
+							"import.meta.env.DAAM_DEV_SNAPSHOT_URL": JSON.stringify(devSnapshotUrl),
+							"import.meta.env.DAAM_DEV_SNAPSHOT_TOKEN": JSON.stringify(devSnapshotToken),
+						}
+					: {}),
 			},
-			plugins: [tailwindcss()],
+			plugins: [
+				tailwindcss(),
+				...(isDevServer
+					? [
+							snapshotMiddleware({
+								snapshotRoot: path.resolve(envDir, ".debug-snapshots"),
+								token: devSnapshotToken ?? "",
+							}),
+						]
+					: []),
+			],
 		};
 	},
 });

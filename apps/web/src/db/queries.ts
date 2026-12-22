@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, inArray, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, inArray, isNull, sql } from "drizzle-orm";
 import type {
 	FulfillmentType,
 	ProductIntelligenceHistoryPoint,
@@ -9,6 +9,36 @@ import type {
 } from "@daam/contracts";
 import { db } from "./index";
 import { platforms, priceHistory, products, sellers } from "./schema";
+
+const productIngestionLocks = new Map<string, Promise<void>>();
+
+export async function withProductIngestionLocks<T>(
+	keys: string[],
+	action: () => Promise<T>,
+): Promise<T> {
+	const uniqueKeys = [...new Set(keys)].sort();
+	const acquired: Array<{ key: string; lock: Promise<void>; release: () => void }> = [];
+	try {
+		for (const key of uniqueKeys) {
+			const previous = productIngestionLocks.get(key) ?? Promise.resolve();
+			let release!: () => void;
+			const lock = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			productIngestionLocks.set(key, lock);
+			acquired.push({ key, lock, release });
+			await previous;
+		}
+		return await action();
+	} finally {
+		for (const { key, lock, release } of acquired.reverse()) {
+			release();
+			if (productIngestionLocks.get(key) === lock) {
+				productIngestionLocks.delete(key);
+			}
+		}
+	}
+}
 
 export async function upsertPlatform(name: string): Promise<number> {
 	const [platform] = await db
@@ -59,6 +89,7 @@ export async function upsertProduct(
 			brand: metadata.brand ?? null,
 			categoryPath: metadata.categoryPath ?? null,
 			imageUrl: metadata.imageUrl ?? null,
+			lastSeenAt: new Date(),
 		})
 		.onConflictDoUpdate({
 			target: [products.platformId, products.productId],
@@ -67,6 +98,7 @@ export async function upsertProduct(
 				brand: metadata.brand ?? sql`${products.brand}`,
 				categoryPath: metadata.categoryPath ?? sql`${products.categoryPath}`,
 				imageUrl: metadata.imageUrl ?? sql`${products.imageUrl}`,
+				lastSeenAt: new Date(),
 			},
 		})
 		.returning({ id: products.id });
@@ -78,10 +110,18 @@ export async function upsertProduct(
 	return product.id;
 }
 
-export async function findLatestPriceHistory(productId: number) {
+function locationScopeCondition(locationKey: string | null | undefined) {
+	return locationKey ? eq(priceHistory.locationKey, locationKey) : isNull(priceHistory.locationKey);
+}
+
+export async function findLatestPriceHistory(
+	productId: number,
+	locationKey?: string | null,
+) {
 	const [latest] = await db
 		.select({
 			id: priceHistory.id,
+			sellerId: priceHistory.sellerId,
 			dealPrice: priceHistory.dealPrice,
 			mrp: priceHistory.mrp,
 			inStock: priceHistory.inStock,
@@ -98,32 +138,74 @@ export async function findLatestPriceHistory(productId: number) {
 			salesRank: priceHistory.salesRank,
 			rating: priceHistory.rating,
 			reviewCount: priceHistory.reviewCount,
+			locationKey: priceHistory.locationKey,
 			recordedAt: priceHistory.recordedAt,
 		})
 		.from(priceHistory)
-		.where(eq(priceHistory.productId, productId))
-		.orderBy(desc(priceHistory.recordedAt))
+		.where(and(eq(priceHistory.productId, productId), locationScopeCondition(locationKey)))
+		.orderBy(desc(priceHistory.recordedAt), desc(priceHistory.id))
 		.limit(1);
 
-	return latest;
+	return latest ?? null;
+}
+
+export async function findLatestPriceHistories(productIds: number[]) {
+	if (productIds.length === 0) {
+		return [];
+	}
+	return db
+		.selectDistinctOn([priceHistory.productId, priceHistory.locationKey], {
+			id: priceHistory.id,
+			productId: priceHistory.productId,
+			sellerId: priceHistory.sellerId,
+			dealPrice: priceHistory.dealPrice,
+			mrp: priceHistory.mrp,
+			inStock: priceHistory.inStock,
+			sellerType: priceHistory.sellerType,
+			buyBoxPrice: priceHistory.buyBoxPrice,
+			listPrice: priceHistory.listPrice,
+			couponDiscount: priceHistory.couponDiscount,
+			shippingCost: priceHistory.shippingCost,
+			isLightningDeal: priceHistory.isLightningDeal,
+			sellerName: priceHistory.sellerName,
+			fulfillmentType: priceHistory.fulfillmentType,
+			newOfferCount: priceHistory.newOfferCount,
+			lowestNewPrice: priceHistory.lowestNewPrice,
+			salesRank: priceHistory.salesRank,
+			rating: priceHistory.rating,
+			reviewCount: priceHistory.reviewCount,
+			locationKey: priceHistory.locationKey,
+			recordedAt: priceHistory.recordedAt,
+		})
+		.from(priceHistory)
+		.where(inArray(priceHistory.productId, productIds))
+		.orderBy(
+			priceHistory.productId,
+			priceHistory.locationKey,
+			desc(priceHistory.recordedAt),
+			desc(priceHistory.id),
+		);
 }
 
 type PriceHistorySnapshotInput = {
 	dealPrice: number;
-	listPrice: number | null | undefined;
+	mrp?: number | null;
+	listPrice?: number | null;
+	couponDiscount?: number | null;
 	inStock: boolean;
-	sellerName: string | null | undefined;
+	sellerId?: number;
+	sellerName?: string | null;
+	fulfillmentType?: FulfillmentType | null;
 };
 
 type PriceHistorySnapshotDecision = "insert" | "skip" | "anomaly";
+type LatestPriceHistory = NonNullable<Awaited<ReturnType<typeof findLatestPriceHistory>>>;
 
-const PRICE_HISTORY_HEARTBEAT_MS = 24 * 60 * 60 * 1000;
 const MAX_ACCEPTED_PRICE_DROP = 0.15;
 
 export function getPriceHistorySnapshotDecision(
-	latest: Awaited<ReturnType<typeof findLatestPriceHistory>>,
+	latest: LatestPriceHistory | null | undefined,
 	incoming: PriceHistorySnapshotInput,
-	now = Date.now(),
 ): PriceHistorySnapshotDecision {
 	if (!latest) {
 		return "insert";
@@ -131,11 +213,16 @@ export function getPriceHistorySnapshotDecision(
 
 	const changed =
 		latest.dealPrice !== incoming.dealPrice ||
+		(incoming.mrp !== undefined && latest.mrp !== incoming.mrp) ||
 		(incoming.listPrice !== undefined && latest.listPrice !== incoming.listPrice) ||
+		(incoming.couponDiscount !== undefined &&
+			latest.couponDiscount !== incoming.couponDiscount) ||
 		latest.inStock !== incoming.inStock ||
-		(incoming.sellerName !== undefined && latest.sellerName !== incoming.sellerName);
-	const heartbeatDue = now - latest.recordedAt.getTime() >= PRICE_HISTORY_HEARTBEAT_MS;
-	if (!changed && !heartbeatDue) {
+		(incoming.sellerId !== undefined && latest.sellerId !== incoming.sellerId) ||
+		(incoming.sellerName !== undefined && latest.sellerName !== incoming.sellerName) ||
+		(incoming.fulfillmentType !== undefined &&
+			latest.fulfillmentType !== incoming.fulfillmentType);
+	if (!changed) {
 		return "skip";
 	}
 
@@ -264,6 +351,7 @@ function createVerdict(
 export async function getMiniVerdicts(
 	platformName: string,
 	productIds: string[],
+	locationKey?: string | null,
 ): Promise<Record<string, MiniVerdict>> {
 	const uniqueProductIds = [...new Set(productIds)];
 	const verdicts = new Map<string, MiniVerdict>();
@@ -284,7 +372,11 @@ export async function getMiniVerdicts(
 		.innerJoin(platforms, eq(products.platformId, platforms.id))
 		.leftJoin(
 			priceHistory,
-			and(eq(priceHistory.productId, products.id), gte(priceHistory.recordedAt, since)),
+			and(
+				eq(priceHistory.productId, products.id),
+				gte(priceHistory.recordedAt, since),
+				locationScopeCondition(locationKey),
+			),
 		)
 		.where(
 			and(
@@ -353,6 +445,7 @@ export async function getMiniVerdicts(
 export async function getProductIntelligence(
 	platformName: string,
 	productId: string,
+	locationKey?: string | null,
 ): Promise<ProductIntelligenceResponse | null> {
 	const since = new Date(Date.now() - HISTORY_WINDOW_MS);
 	const rows = await db
@@ -382,7 +475,11 @@ export async function getProductIntelligence(
 		.innerJoin(platforms, eq(products.platformId, platforms.id))
 		.leftJoin(
 			priceHistory,
-			and(eq(priceHistory.productId, products.id), gte(priceHistory.recordedAt, since)),
+			and(
+				eq(priceHistory.productId, products.id),
+				gte(priceHistory.recordedAt, since),
+				locationScopeCondition(locationKey),
+			),
 		)
 		.where(and(eq(platforms.name, platformName), eq(products.productId, productId)))
 		.orderBy(asc(priceHistory.recordedAt), asc(priceHistory.id));
@@ -470,8 +567,12 @@ export async function insertPriceHistory(values: {
 	salesRank: number | null;
 	rating: number | null;
 	reviewCount: number | null;
+	locationKey?: string | null;
 }): Promise<void> {
-	await db.insert(priceHistory).values(values);
+	await db.insert(priceHistory).values({
+		...values,
+		locationKey: values.locationKey ?? null,
+	});
 }
 
 export async function resolveSeller(

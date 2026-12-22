@@ -44,7 +44,11 @@ The extension sensor currently provides:
 - idle-time Amazon.in search and PDP-carousel harvesting with inline verdict badges;
 - batches of up to 60 card items sent to `POST /api/v1/ingest/batch`, which returns ingestion counts and compact verdicts.
 
-The backend ingestion API and web hub live in `apps/web/`, while the browser sensor remains isolated in `apps/extension/`.
+The backend ingestion API and web hub live in `apps/web/`, while the browser sensor remains isolated in `apps/extension/`. Versioned selector and exclusion JSON is served from `/api/v1/config/selectors` and `/api/v1/config/exclusions`; the extension validates and caches these configs for 24 hours.
+
+Batch ingestion carries passive page metrics in the existing request. The server owns anomaly classification, distinct-install aggregation, snapshot requests, GitHub issue management, and optional Telegram alerts. DOM snapshots are captured only after the server requests one and are limited to the scoped, PII-scrubbed regions from `apps/extension/src/utils/domPruner.ts`.
+
+The self-healing schema change is migration `apps/web/drizzle/0006_familiar_mister_fear.sql`. Review it and apply it to the configured PostgreSQL database with `pnpm --filter @daam/web db:migrate`; migration application is not part of `pnpm build`.
 
 ### Database foundation
 
@@ -144,32 +148,24 @@ By default, the audit checks the homepage, search, deals, bestsellers, and a sam
 
 The development snapshot tool records local debugging data when the Amazon.in extractor appears to fail. It is intended for contributors fixing selectors or extractors. It is not an internet-facing service and is disabled from normal production behavior.
 
-#### Start the collector
+#### Start and verify
 
-In the repository root, open a second terminal and run:
+The collector is mounted automatically by the extension's WXT/Vite server. No separate `pnpm dev:snapshots` process is needed. Start the development extension normally:
 
 ```bash
-pnpm dev:snapshots
+pnpm --filter @daam/extension dev
 ```
 
-The collector listens only on `127.0.0.1:4567`. Confirm it is running by opening:
-
-```text
-http://127.0.0.1:4567/health
-```
-
-The browser or terminal should receive `OK`. Do not open an Amazon path such as `/amazon.in` directly on this server: it is an API, not a web page.
-
-Next, start the development extension with `pnpm dev`, load it in Chromium or Firefox, and visit an Amazon.in page. Keep both terminals running while debugging.
+Confirm the middleware at `http://127.0.0.1:3000/__daam_dev/health`; it returns `{"ok":true}`. Snapshot and resolve requests are forwarded by the extension background worker with a per-dev-session token. Requests without that token are rejected.
 
 #### Capture a snapshot
 
 A snapshot is created automatically when the extension detects one of these conditions:
 
 - `RUNTIME_EXCEPTION`: extraction code threw an error.
-- `ZERO_EXTRACTION`: Amazon ASIN cards were found, but no matching data was extracted.
-- `LOW_COVERAGE`: fewer than 60% of discovered ASIN cards were extracted.
-- `PARTIAL_DATA_DROP`: more than 50% of matched cards are missing a title or price.
+- `ZERO_EXTRACTION`: Amazon ASINs were found, but no matching data was extracted.
+- `LOW_COVERAGE`: at least one discovered ASIN was not extracted.
+- `PARTIAL_DATA_DROP`: a matched card is missing a title or price.
 
 You can also capture the current page manually while it is open in the browser:
 
@@ -177,7 +173,7 @@ You can also capture the current page manually while it is open in the browser:
 Alt+Shift+S
 ```
 
-Manual captures use the `MANUAL_CAPTURE` failure reason and are ignored on excluded URLs. Snapshots are deduplicated for the current issue and failure reason, so pressing the shortcut repeatedly does not overwrite or multiply the same capture.
+Manual captures use the `MANUAL_CAPTURE` failure reason and are ignored on excluded URLs. Captures are deduplicated by issue and failure reason for the page load.
 
 #### Inspect snapshot files
 
@@ -191,59 +187,36 @@ Each capture contains:
 
 | File | Purpose |
 | --- | --- |
-| `meta.json` | Source URL, issue ID, page type, failure reason, timestamp, and viewport size. |
-| `diagnostics.json` | Selector hit counts, extraction coverage, matched-card counts, sample items, and errors. |
-| `dom-pruned.html` | A cleaned copy of the page DOM with scripts, styles, SVGs, iframes, and other noise removed. |
-| `missed-cards.html` | The DOM of product containers that were not successfully extracted. |
+| `meta.json` | Sanitized source URL, issue ID, page type, failure reason, timestamp, and viewport size. |
+| `diagnostics.json` | Selector hit counts, extraction coverage, matched-card counts, sample items, errors, and a `truncated` flag. |
+| `dom-pruned.html` | Sanitized HTML from explicit product-grid or product-detail scopes only; navigation, account, and delivery regions are not captured. |
+| `missed-cards.html` | Up to five missed product-card fragments, within the shared 150 KB HTML budget. |
 | `prompt.md` | A short instruction for follow-up debugging with the files above. |
 
-Issue IDs are derived from the Amazon hostname, route, and page type. This makes snapshots easy to group by page kind, such as a product page or search listing. `.debug-snapshots/` is excluded from Git by `.gitignore` and should not contain production user data or be committed.
+Text is scrubbed for email addresses, Indian phone numbers, greetings, delivery fragments, and address-adjacent pincodes. Only an allowlist of structural attributes is retained; URLs have query strings and hashes removed, and Amazon product links are reduced to `/dp/<ASIN>`. `.debug-snapshots/` is excluded from Git and must not be committed.
 
 #### Snapshot lifecycle
 
-The extension sends data to the collector with `POST /snapshot`. When the same issue later reaches a healthy extraction state, the extension sends `POST /resolve`, and the collector deletes that issue's snapshot directory.
+The development content script sends snapshot and resolve messages through the extension background worker to the local Vite middleware. When extraction recovers, the middleware deletes that issue's snapshot directory.
 
-The collector supports:
+The middleware routes are:
 
 | Method    | Route       | Purpose                                    |
 | --------- | ----------- | ------------------------------------------ |
-| `GET`     | `/health`   | Verify the collector is running.           |
-| `POST`    | `/snapshot` | Store a snapshot payload.                  |
-| `POST`    | `/resolve`  | Delete a resolved issue snapshot.          |
-| `OPTIONS` | Any route   | CORS preflight response for the extension. |
-
-Example API checks from PowerShell:
-
-```powershell
-Invoke-WebRequest http://127.0.0.1:4567/health
-
-Invoke-RestMethod -Method Post -Uri http://127.0.0.1:4567/resolve `
-  -ContentType 'application/json' `
-  -Body '{"issueId":"example__route__listing","sessionId":"example-session"}'
-```
-
-Do not use `/resolve` with a real issue ID unless you intentionally want to delete that snapshot.
+| `GET`     | `/__daam_dev/health`   | Verify the dev middleware is running. |
+| `POST`    | `/__daam_dev/snapshot` | Store a scoped snapshot payload. |
+| `POST`    | `/__daam_dev/resolve`  | Delete a resolved issue snapshot. |
 
 #### Troubleshooting
 
-**The collector exits with `EADDRINUSE`**
-
-Port `4567` is already occupied. Confirm which process owns it:
+**The dev server exits with `EADDRINUSE`**
 
 ```powershell
-Get-NetTCPConnection -LocalPort 4567 -State Listen |
+Get-NetTCPConnection -LocalPort 3000 -State Listen |
   Select-Object LocalAddress, LocalPort, OwningProcess
 ```
 
-Use `Invoke-WebRequest http://127.0.0.1:4567/health` to verify whether the existing listener is already the snapshot collector. If it is, stop the extra `pnpm dev:snapshots` process. If it is not, stop or reconfigure the conflicting application, then start the collector again.
-
-**The browser shows `Method not allowed`**
-
-The snapshot server only supports `GET /health`. It rejects normal `GET` requests to `/snapshot`, `/resolve`, and arbitrary paths. Use `/health` for a browser check; the extension sends `POST` requests to the data routes automatically.
-
-**The snapshot directory does not appear**
-
-Make sure the collector is running, the extension is a development build, and the page is on an allowed Amazon.in route. Check the extension console for `[Daam snapshot] Local collector is unavailable.` and confirm that `http://127.0.0.1:4567/health` returns `OK`.
+Free port `3000` and restart the extension dev command; the middleware uses the same fixed loopback port as WXT. If snapshots do not appear, ensure the extension is running in development mode and the page is an eligible Amazon.in route.
 
 ### 4. Build for Production
 
