@@ -88,4 +88,28 @@ describe("AmazonInAdapter", () => {
 			source: "carousel",
 		});
 	});
+
+	it("extracts productId from URLs and card elements with zero full-card scraping", () => {
+		expect(
+			adapter.extractProductIdFromUrl(new URL("https://www.amazon.in/dp/B08N5WRWNW/ref=sr")),
+		).toBe("B08N5WRWNW");
+		expect(
+			adapter.extractProductIdFromUrl(
+				new URL("https://www.amazon.in/gp/product/b09v3kxjpb?psc=1"),
+			),
+		).toBe("B09V3KXJPB");
+		expect(
+			adapter.extractProductIdFromUrl(new URL("https://www.amazon.in/s?k=mouse")),
+		).toBeNull();
+
+		const searchDoc = loadFixture("search.html");
+		const primaryCard = searchDoc.querySelector('div[data-component-type="s-search-result"]');
+		expect(primaryCard).not.toBeNull();
+		expect(adapter.extractCardProductId(primaryCard!)).toBe("B08N5WRWNW");
+
+		const dealsDoc = loadFixture("deals.html");
+		const carouselCard = dealsDoc.querySelector(".a-carousel-card");
+		expect(carouselCard).not.toBeNull();
+		expect(adapter.extractCardProductId(carouselCard!)).toBe("B07XJ8C8F5");
+	});
 });

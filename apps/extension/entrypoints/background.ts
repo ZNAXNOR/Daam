@@ -2,6 +2,7 @@ import type {
 	BatchTelemetry,
 	BatchIngestResponse,
 	ExtractorReportRequest,
+	MiniVerdict,
 	ProductIntelligenceResponse,
 	ProductPayload,
 	ProductIngestItem,
@@ -15,10 +16,12 @@ import {
 	BatchTelemetrySchema,
 	BatchIngestRequestSchema,
 	BatchIngestResponseSchema,
+	BatchVerdictsResponseSchema,
 	INSTALL_ID_HEADER,
 	InstallIdSchema,
 	isExtractorReportResponse,
 	isProductIntelligenceResponse,
+	LocationKeySchema,
 	normalizeRoutePattern,
 	ProductIngestItemSchema,
 	RequestedSnapshotSchema,
@@ -27,18 +30,33 @@ import {
 } from "@daam/contracts";
 import {
 	BUNDLED_EXCLUSIONS as bundledExclusions,
+	EXCLUSIONS_CACHE_KEY,
+	EXCLUSIONS_TTL_MS,
+	isCachedExclusions,
+	isExclusionsConfig,
 	loadExclusions,
 	isExcludedUrl,
 } from "../src/config/exclusionLoader";
-import { loadSelectors } from "../src/config/selectorLoader";
-import { getActiveSelectorVersion } from "../src/config/selectorLoader";
+import {
+	getActiveSelectorVersion,
+	isActiveSelectors,
+	isCachedSelectors,
+	loadSelectors,
+	SELECTORS_CACHE_KEY,
+	SELECTORS_TTL_MS,
+} from "../src/config/selectorLoader";
 import {
 	isAmazonDiscoveryPage,
 	isAmazonListingPage,
 	isPageDiagnostic,
 	type PageDiagnostic,
 } from "../src/diagnostics";
-import type { BatchIngestMessage } from "../src/harvesting/messages";
+import type {
+	BatchIngestMessage,
+	GetMiniVerdictsMessage,
+	RefreshConfigMessage,
+} from "../src/harvesting/messages";
+import { computeDHashFromUrl } from "../src/hashing/dhash";
 import type { SnapshotRequest } from "../src/utils/devSnapshot";
 import { logger } from "../src/logger";
 
@@ -90,6 +108,8 @@ interface SelfHealSnapshotSendMessage {
 type DaamRuntimeMessage =
 	| ProductMessage
 	| BatchIngestMessage
+	| GetMiniVerdictsMessage
+	| RefreshConfigMessage
 	| FetchGlobalStatsMessage
 	| FetchProductIntelligenceMessage
 	| CancelProductIntelligenceMessage
@@ -104,6 +124,11 @@ const REQUEST_TIMEOUT_MS = 12_000;
 const BATCH_REQUEST_TIMEOUT_MS = 30_000;
 const REQUEST_ATTEMPTS = 3;
 const RETRY_ALARM = "daam-ingestion-retry";
+const CONFIG_REFRESH_ALARM = "daam-config-refresh";
+const MINI_VERDICT_CACHE_TTL_MS = 5 * 60 * 1000;
+const MAX_MINI_VERDICT_CACHE_SIZE = 2_000;
+const MAX_DHASH_CACHE_SIZE = 500;
+const CONFIG_FETCH_TIMEOUT_MS = 5_000;
 const PENDING_QUEUE_KEY = "daam_pending_queue";
 const PENDING_BATCH_QUEUE_KEY = "daam_pending_batches";
 const BATCH_REQUEST_ATTEMPTS = 5;
@@ -156,6 +181,9 @@ interface PendingBatch {
 const inFlightIngestions = new Map<string, Promise<unknown>>();
 const intelligenceRequests = new Map<string, AbortController>();
 const activeReports = new Map<string, Promise<PageDiagnostic>>();
+const miniVerdictCache = new Map<string, { verdict: MiniVerdict; expiresAt: number }>();
+const dhashCache = new Map<string, string>();
+let configRefreshInFlight: Promise<void> | null = null;
 let pendingFlush: Promise<void> | null = null;
 let contributionUpdates = Promise.resolve();
 let pendingQueueUpdates = Promise.resolve();
@@ -659,9 +687,47 @@ function processPendingIngestion(key: string, item: PendingIngestion): Promise<u
 	return request;
 }
 
+async function resolveImageHash(
+	productId: string,
+	imageUrl: string | null | undefined,
+): Promise<string | null> {
+	const cachedMemory = dhashCache.get(productId);
+	if (cachedMemory) {
+		return cachedMemory;
+	}
+	const sessionKey = `daam:dhash:${productId}`;
+	try {
+		const stored = (await browser.storage.session.get(sessionKey))[sessionKey];
+		if (typeof stored === "string" && /^[0-9a-f]{16}$/i.test(stored)) {
+			dhashCache.set(productId, stored);
+			return stored;
+		}
+	} catch {}
+
+	if (!imageUrl) {
+		return null;
+	}
+	const computed = await computeDHashFromUrl(imageUrl);
+	if (!computed) {
+		return null;
+	}
+	if (dhashCache.size >= MAX_DHASH_CACHE_SIZE) {
+		const oldestKey = dhashCache.keys().next().value;
+		if (oldestKey) {
+			dhashCache.delete(oldestKey);
+		}
+	}
+	dhashCache.set(productId, computed);
+	void browser.storage.session.set({ [sessionKey]: computed }).catch(() => undefined);
+	return computed;
+}
+
 async function enqueueIngestion(payload: ProductPayload): Promise<unknown> {
-	const key = pendingKey(payload);
-	const lastSentKey = `daam:last-sent:${payload.platform}:${payload.productId}`;
+	const imageHash =
+		payload.imageHash ?? (await resolveImageHash(payload.productId, payload.imageUrl));
+	const enrichedPayload: ProductPayload = imageHash ? { ...payload, imageHash } : payload;
+	const key = pendingKey(enrichedPayload);
+	const lastSentKey = `daam:last-sent:${enrichedPayload.platform}:${enrichedPayload.productId}`;
 	const lastSent = (await browser.storage.session.get(lastSentKey))[lastSentKey];
 	const item = await updatePendingQueue((queue) => {
 		const pending = queue[key];
@@ -672,7 +738,7 @@ async function enqueueIngestion(payload: ProductPayload): Promise<unknown> {
 			return null;
 		}
 		const next: PendingIngestion = {
-			payload,
+			payload: enrichedPayload,
 			queuedAt: Date.now(),
 			attempts: 0,
 			nextAttemptAt: Date.now(),
@@ -1245,18 +1311,209 @@ async function flushPendingBatchQueue(): Promise<void> {
 	await scheduleNextRetryFromQueues();
 }
 
+async function refreshSingleConfig(options: {
+	url: string | undefined;
+	cacheKey: string;
+	ttlMs: number;
+	isValidCache: (value: unknown) => boolean;
+	isValidRemote: (value: unknown) => boolean;
+	buildCacheEntry: (remote: unknown, etag?: string) => unknown;
+	getEtag: (cached: unknown) => string | undefined;
+	getFetchedAt: (cached: unknown) => number;
+	refreshTimestamp: (cached: unknown, fetchedAt: number) => unknown;
+}): Promise<void> {
+	if (!options.url) {
+		return;
+	}
+	let cached: unknown = null;
+	try {
+		const stored = await browser.storage.local.get(options.cacheKey);
+		const candidate = stored[options.cacheKey];
+		if (options.isValidCache(candidate)) {
+			cached = candidate;
+			const age = Date.now() - options.getFetchedAt(candidate);
+			if (age >= 0 && age < options.ttlMs) {
+				return;
+			}
+		}
+	} catch {}
+
+	try {
+		const etag = cached ? options.getEtag(cached) : undefined;
+		const response = await fetchWithTimeout(
+			options.url,
+			etag ? { headers: { "If-None-Match": etag } } : {},
+			CONFIG_FETCH_TIMEOUT_MS,
+		);
+		if (response.status === 304 && cached) {
+			await browser.storage.local.set({
+				[options.cacheKey]: options.refreshTimestamp(cached, Date.now()),
+			});
+			return;
+		}
+		if (!response.ok) {
+			return;
+		}
+		const remote: unknown = await response.json();
+		if (!options.isValidRemote(remote)) {
+			return;
+		}
+		const nextEtag = response.headers.get("etag") ?? undefined;
+		await browser.storage.local.set({
+			[options.cacheKey]: options.buildCacheEntry(remote, nextEtag),
+		});
+	} catch {}
+}
+
+async function refreshConfigsIfStale(): Promise<void> {
+	if (configRefreshInFlight) {
+		return configRefreshInFlight;
+	}
+	configRefreshInFlight = Promise.all([
+		refreshSingleConfig({
+			url: import.meta.env.WXT_SELECTORS_URL,
+			cacheKey: SELECTORS_CACHE_KEY,
+			ttlMs: SELECTORS_TTL_MS,
+			isValidCache: isCachedSelectors,
+			isValidRemote: isActiveSelectors,
+			buildCacheEntry: (remote, etag) => ({
+				selectors: remote,
+				fetchedAt: Date.now(),
+				...(etag ? { etag } : {}),
+			}),
+			getEtag: (cached) => (isCachedSelectors(cached) ? cached.etag : undefined),
+			getFetchedAt: (cached) => (isCachedSelectors(cached) ? cached.fetchedAt : 0),
+			refreshTimestamp: (cached, fetchedAt) =>
+				isCachedSelectors(cached) ? { ...cached, fetchedAt } : cached,
+		}),
+		refreshSingleConfig({
+			url: import.meta.env.WXT_EXCLUSIONS_URL,
+			cacheKey: EXCLUSIONS_CACHE_KEY,
+			ttlMs: EXCLUSIONS_TTL_MS,
+			isValidCache: isCachedExclusions,
+			isValidRemote: isExclusionsConfig,
+			buildCacheEntry: (remote, etag) => ({
+				config: remote,
+				fetchedAt: Date.now(),
+				...(etag ? { etag } : {}),
+			}),
+			getEtag: (cached) => (isCachedExclusions(cached) ? cached.etag : undefined),
+			getFetchedAt: (cached) => (isCachedExclusions(cached) ? cached.fetchedAt : 0),
+			refreshTimestamp: (cached, fetchedAt) =>
+				isCachedExclusions(cached) ? { ...cached, fetchedAt } : cached,
+		}),
+	])
+		.then(() => undefined)
+		.finally(() => {
+			configRefreshInFlight = null;
+		});
+	return configRefreshInFlight;
+}
+
+function cacheMiniVerdict(key: string, verdict: MiniVerdict, expiresAt: number): void {
+	if (miniVerdictCache.size >= MAX_MINI_VERDICT_CACHE_SIZE) {
+		const oldestKey = miniVerdictCache.keys().next().value;
+		if (oldestKey) {
+			miniVerdictCache.delete(oldestKey);
+		}
+	}
+	miniVerdictCache.set(key, { verdict, expiresAt });
+}
+
+async function getMiniVerdictsFromCacheOrApi(
+	message: GetMiniVerdictsMessage,
+): Promise<{ verdicts: Record<string, MiniVerdict> }> {
+	const parsedPlatform = StorePlatformSchema.safeParse(message.platform);
+	if (!parsedPlatform.success || !Array.isArray(message.ids)) {
+		return { verdicts: {} };
+	}
+	const parsedLocationKey =
+		message.locationKey === undefined
+			? null
+			: LocationKeySchema.safeParse(message.locationKey);
+	const locationKey =
+		parsedLocationKey && parsedLocationKey.success ? parsedLocationKey.data : undefined;
+
+	const sortedUniqueIds = [
+		...new Set(
+			message.ids
+				.map((id) => id.trim())
+				.filter((id) => id.length > 0 && id.length <= 128),
+		),
+	].sort();
+	if (sortedUniqueIds.length === 0) {
+		return { verdicts: {} };
+	}
+
+	const now = Date.now();
+	const verdicts: Record<string, MiniVerdict> = {};
+	const missingIds: string[] = [];
+	const cachePrefix = `${parsedPlatform.data}:${locationKey ?? ""}:`;
+
+	for (const id of sortedUniqueIds) {
+		const cached = miniVerdictCache.get(`${cachePrefix}${id}`);
+		if (cached && cached.expiresAt > now) {
+			verdicts[id] = cached.verdict;
+		} else {
+			if (cached) {
+				miniVerdictCache.delete(`${cachePrefix}${id}`);
+			}
+			missingIds.push(id);
+		}
+	}
+
+	for (let offset = 0; offset < missingIds.length; offset += 20) {
+		const chunk = missingIds.slice(offset, offset + 20);
+		const params = new URLSearchParams({
+			platform: parsedPlatform.data,
+			ids: chunk.join(","),
+		});
+		if (locationKey) {
+			params.set("locationKey", locationKey);
+		}
+		try {
+			const response = await fetchWithTimeout(
+				`${API_URL}/api/v1/products/verdicts?${params.toString()}`,
+				{ headers: await apiHeaders() },
+			);
+			if (!response.ok) {
+				continue;
+			}
+			const parsed = BatchVerdictsResponseSchema.safeParse(await response.json());
+			if (!parsed.success) {
+				continue;
+			}
+			const expiresAt = Date.now() + MINI_VERDICT_CACHE_TTL_MS;
+			for (const [id, verdict] of Object.entries(parsed.data.verdicts)) {
+				verdicts[id] = verdict;
+				cacheMiniVerdict(`${cachePrefix}${id}`, verdict, expiresAt);
+			}
+		} catch {
+			// Never block or throw on fast read lane failures.
+		}
+	}
+
+	return { verdicts };
+}
+
 export default defineBackground(() => {
 	browser.alarms.onAlarm.addListener((alarm) => {
 		if (alarm.name === RETRY_ALARM) {
 			void flushPendingIngestions();
 			void flushPendingBatchQueue();
+		} else if (alarm.name === CONFIG_REFRESH_ALARM) {
+			void refreshConfigsIfStale();
 		}
 	});
 	browser.runtime.onStartup.addListener(() => {
+		void refreshConfigsIfStale();
+		void browser.alarms.create(CONFIG_REFRESH_ALARM, { periodInMinutes: 12 * 60 });
 		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	});
 	browser.runtime.onInstalled.addListener(() => {
 		void getInstallId().catch(() => logger.dataSendFailed());
+		void refreshConfigsIfStale();
+		void browser.alarms.create(CONFIG_REFRESH_ALARM, { periodInMinutes: 12 * 60 });
 		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	});
 
@@ -1270,6 +1527,13 @@ export default defineBackground(() => {
 				issueId: message.issueId,
 				sessionId: message.sessionId,
 			});
+		}
+		if (message.type === "REFRESH_CONFIG_IF_STALE") {
+			void refreshConfigsIfStale();
+			return { ok: true };
+		}
+		if (message.type === "GET_MINI_VERDICTS") {
+			return getMiniVerdictsFromCacheOrApi(message);
 		}
 		if (message.type === "INGEST_BATCH") {
 			return sendBatchIngestion(message, 0, sender.tab?.id);

@@ -17,7 +17,10 @@ export interface PlatformAdapter {
 	getProtectedContainerSelector(): string | null;
 	getPriceSelectors(pageType: "pdp" | "listing"): string[];
 	getSearchCardSelectors(): string[];
+	getCompiledCardSelector(): string;
 	getCarouselSelectors(): CarouselSelectors | null;
+	extractProductIdFromUrl(url: URL): string | null;
+	extractCardProductId(el: Element): string | null;
 	extractPdp(doc: Document): Promise<ProductPayload | null> | ProductPayload | null;
 	extractSearchCard(el: Element): ProductIngestItem | null;
 	extractCarouselCard(el: Element): ProductIngestItem | null;

@@ -42,7 +42,19 @@ export class BlinkitStubAdapter implements PlatformAdapter {
 		return [];
 	}
 
+	getCompiledCardSelector(): string {
+		return "";
+	}
+
 	getCarouselSelectors(): CarouselSelectors | null {
+		return null;
+	}
+
+	extractProductIdFromUrl(_url: URL): string | null {
+		return null;
+	}
+
+	extractCardProductId(_el: Element): string | null {
 		return null;
 	}
 

@@ -1,6 +1,5 @@
 import type { ProductPayload } from "@daam/contracts";
 import { loadSelectors } from "../config/selectorLoader";
-import { computeDHash } from "../hashing/dhash";
 
 interface AmazonSelectors {
 	asin: string[];
@@ -208,43 +207,6 @@ function readImageUrl(
 	}
 }
 
-async function readImageHash(
-	productId: string,
-	selectorList: string[] | undefined,
-	doc: Document = document,
-): Promise<string | null> {
-	const key = `daam:dhash:${productId}`;
-	if (typeof browser !== "undefined" && browser.storage?.session) {
-		try {
-			const cached = (await browser.storage.session.get(key))[key];
-			if (typeof cached === "string" && /^[0-9a-f]{16}$/i.test(cached)) {
-				return cached;
-			}
-		} catch {}
-	}
-
-	const imageElement = readElement(selectorList, doc);
-	const image =
-		imageElement?.tagName === "IMG"
-			? (imageElement as HTMLImageElement)
-			: imageElement?.querySelector("img");
-	if (!image || !image.complete || image.naturalWidth === 0) {
-		return null;
-	}
-
-	try {
-		const imageHash = computeDHash(image);
-		if (typeof browser !== "undefined" && browser.storage?.session) {
-			try {
-				await browser.storage.session.set({ [key]: imageHash });
-			} catch {}
-		}
-		return imageHash;
-	} catch {
-		return null;
-	}
-}
-
 function parseFulfillment(value: string | null): ProductPayload["fulfillmentType"] {
 	if (!value) {
 		return "unknown";
@@ -324,8 +286,6 @@ export async function inspectAmazonPage(
 			: sellerContext
 				? "third_party"
 				: "unknown";
-	const imageHash = await readImageHash(productId, amazonSelectors.imageUrl, doc);
-
 	return {
 		status: "ready",
 		payload: {
@@ -340,7 +300,6 @@ export async function inspectAmazonPage(
 			brand: readBrand(readFirstValue(amazonSelectors.brand, doc)),
 			categoryPath: readCategoryPath(amazonSelectors.categoryPath, doc),
 			imageUrl: readImageUrl(amazonSelectors.imageUrl, doc),
-			...(imageHash ? { imageHash } : {}),
 			buyBoxPrice: dealPrice,
 			listPrice: parsePrice(readFirstValue(amazonSelectors.mrp, doc)),
 			couponDiscount: parseCoupon(readFirstValue(amazonSelectors.couponDiscount, doc)),

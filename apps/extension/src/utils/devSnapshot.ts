@@ -87,6 +87,27 @@ const pendingResolveIds = new Set<string>();
 const retryResolveIds = new Set<string>();
 const issueRequestQueues = new Map<string, Promise<void>>();
 const issueRequestVersions = new Map<string, number>();
+const MAX_DEV_CACHE_ENTRIES = 100;
+
+function addBoundedSet<T>(set: Set<T>, value: T, max = MAX_DEV_CACHE_ENTRIES): void {
+	if (!set.has(value) && set.size >= max) {
+		const oldest = set.values().next().value;
+		if (oldest !== undefined) {
+			set.delete(oldest);
+		}
+	}
+	set.add(value);
+}
+
+function setBoundedMap<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_DEV_CACHE_ENTRIES): void {
+	if (!map.has(key) && map.size >= max) {
+		const oldest = map.keys().next().value;
+		if (oldest !== undefined) {
+			map.delete(oldest);
+		}
+	}
+	map.set(key, value);
+}
 let memorySessionId: string | null = null;
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -350,7 +371,7 @@ function postIssueJson(
 		() => undefined,
 		() => undefined,
 	);
-	issueRequestQueues.set(issueId, queue);
+	setBoundedMap(issueRequestQueues, issueId, queue);
 	void queue.then(() => {
 		if (issueRequestQueues.get(issueId) === queue) {
 			issueRequestQueues.delete(issueId);
@@ -366,8 +387,12 @@ function sendSnapshot(payload: SnapshotRequest): void {
 	}
 	sentResolveIds.delete(payload.issueId);
 	retryResolveIds.delete(payload.issueId);
-	issueRequestVersions.set(payload.issueId, (issueRequestVersions.get(payload.issueId) ?? 0) + 1);
-	sentSnapshotKeys.add(key);
+	setBoundedMap(
+		issueRequestVersions,
+		payload.issueId,
+		(issueRequestVersions.get(payload.issueId) ?? 0) + 1,
+	);
+	addBoundedSet(sentSnapshotKeys, key);
 	void postIssueJson(payload.issueId, "/snapshot", payload);
 }
 
@@ -381,11 +406,11 @@ function sendResolve(issueId: string, sessionId: string): void {
 	}
 	pendingResolveIds.add(issueId);
 	const requestVersion = (issueRequestVersions.get(issueId) ?? 0) + 1;
-	issueRequestVersions.set(issueId, requestVersion);
+	setBoundedMap(issueRequestVersions, issueId, requestVersion);
 	void postIssueJson(issueId, "/resolve", { issueId, sessionId })
 		.then((success) => {
 			if (success && issueRequestVersions.get(issueId) === requestVersion) {
-				sentResolveIds.add(issueId);
+				addBoundedSet(sentResolveIds, issueId);
 			}
 		})
 		.finally(() => {
@@ -498,6 +523,12 @@ export class DevSnapshotTracker {
 		this.capture("MANUAL_CAPTURE");
 	}
 
+	dispose(): void {
+		this.matchedCards.clear();
+		this.extractedItems.clear();
+		this.errors.length = 0;
+	}
+
 	private recordError(error: unknown): void {
 		if (this.errors.length < 20) {
 			this.errors.push(normalizeError(error));
@@ -513,8 +544,15 @@ export class DevSnapshotTracker {
 			return;
 		}
 		if (this.lastPageUrl !== null) {
+			this.matchedCards.clear();
+			this.extractedItems.clear();
+			this.errors.length = 0;
 			sentResolveIds.delete(issueId);
-			issueRequestVersions.set(issueId, (issueRequestVersions.get(issueId) ?? 0) + 1);
+			setBoundedMap(
+				issueRequestVersions,
+				issueId,
+				(issueRequestVersions.get(issueId) ?? 0) + 1,
+			);
 		}
 		this.lastIssueId = issueId;
 		this.lastPageUrl = currentUrl;

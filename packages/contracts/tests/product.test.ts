@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
 import {
 	BatchIngestRequestSchema,
+	BatchVerdictsQuerySchema,
+	BatchVerdictsResponseSchema,
 	ProductPayloadSchema,
 	StorePlatformSchema,
 	normalizeRoutePattern,
@@ -130,5 +132,60 @@ describe("normalizeRoutePattern", () => {
 	it("normalizes generic platform routes and strips numeric/ASIN segments", () => {
 		expect(normalizeRoutePattern("flipkart", "/product/123456")).toBe("/product/item");
 		expect(normalizeRoutePattern("blinkit", "/")).toBe("/");
+	});
+});
+
+describe("BatchVerdictsQuerySchema & BatchVerdictsResponseSchema", () => {
+	it("parses, trims, and deduplicates 1-20 product IDs with optional locationKey", () => {
+		const parsed = BatchVerdictsQuerySchema.safeParse({
+			platform: "amazon_in",
+			ids: " B08N5WRWNW , B09V3KXJPB, B08N5WRWNW , ",
+			locationKey: "in-400703",
+		});
+		expect(parsed.success).toBe(true);
+		if (parsed.success) {
+			expect(parsed.data.ids).toEqual(["B08N5WRWNW", "B09V3KXJPB"]);
+			expect(parsed.data.locationKey).toBe("in-400703");
+		}
+	});
+
+	it("rejects empty ids, >20 unique ids, and invalid locationKey", () => {
+		expect(
+			BatchVerdictsQuerySchema.safeParse({
+				platform: "amazon_in",
+				ids: " , ",
+			}).success,
+		).toBe(false);
+
+		const twentyOneIds = Array.from({ length: 21 }, (_, idx) => `B0000000${idx.toString().padStart(2, "0")}`).join(",");
+		expect(
+			BatchVerdictsQuerySchema.safeParse({
+				platform: "amazon_in",
+				ids: twentyOneIds,
+			}).success,
+		).toBe(false);
+
+		expect(
+			BatchVerdictsQuerySchema.safeParse({
+				platform: "amazon_in",
+				ids: "B08N5WRWNW",
+				locationKey: "invalid space!",
+			}).success,
+		).toBe(false);
+	});
+
+	it("validates BatchVerdictsResponseSchema", () => {
+		expect(
+			BatchVerdictsResponseSchema.safeParse({
+				verdicts: {
+					B08N5WRWNW: {
+						code: "true_deal",
+						tone: "positive",
+						label: "True Deal",
+						medianPrice: 1499,
+					},
+				},
+			}).success,
+		).toBe(true);
 	});
 });

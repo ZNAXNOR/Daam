@@ -30,6 +30,7 @@ const CHIP_STYLES = `
 		align-items: center; gap: 9px; padding: 2px 12px; border: 1px solid var(--daam-border);
 		border-radius: var(--daam-radius); background: var(--daam-bg); color: var(--daam-fg);
 		font: inherit; text-align: left; cursor: pointer; box-shadow: 0 1px 3px rgb(23 35 27 / 10%);
+		contain: layout style paint;
 	}
 	.daam-chip:hover { border-color: var(--daam-neutral); }
 	.daam-chip:focus-visible { outline: 2px solid var(--daam-neutral); outline-offset: 2px; }

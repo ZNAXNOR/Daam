@@ -8,4 +8,18 @@ export interface BatchIngestMessage {
 	telemetry?: BatchTelemetry;
 }
 
-export type DaamRuntimeMessage = BatchIngestMessage;
+export interface GetMiniVerdictsMessage {
+	type: "GET_MINI_VERDICTS";
+	platform: StorePlatform;
+	ids: string[];
+	locationKey?: string;
+}
+
+export interface RefreshConfigMessage {
+	type: "REFRESH_CONFIG_IF_STALE";
+}
+
+export type DaamRuntimeMessage =
+	| BatchIngestMessage
+	| GetMiniVerdictsMessage
+	| RefreshConfigMessage;

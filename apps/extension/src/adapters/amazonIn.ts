@@ -32,8 +32,11 @@ const PDP_SNAPSHOT_SCOPE_SELECTORS = ["#dp-container", "#centerCol", "#rightCol"
 
 export class AmazonInAdapter implements PlatformAdapter {
 	readonly platform = "amazon_in" as const;
+	private readonly compiledCardSelector: string;
 
-	constructor(private readonly selectors: AmazonInSelectors = bundledSelectors.amazon_in) {}
+	constructor(private readonly selectors: AmazonInSelectors = bundledSelectors.amazon_in) {
+		this.compiledCardSelector = this.selectors.search.card.join(", ");
+	}
 
 	matchesUrl(url: URL): boolean {
 		return url.hostname === "amazon.in" || url.hostname.endsWith(".amazon.in");
@@ -87,8 +90,46 @@ export class AmazonInAdapter implements PlatformAdapter {
 		return this.selectors.search.card;
 	}
 
+	getCompiledCardSelector(): string {
+		return this.compiledCardSelector;
+	}
+
 	getCarouselSelectors(): CarouselSelectors | null {
 		return this.selectors.carousel;
+	}
+
+	extractProductIdFromUrl(url: URL): string | null {
+		const pathMatch = url.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1];
+		const linkedMatch = /^\/l(?:\/|$)/i.test(url.pathname)
+			? (url.searchParams.get("asin") ?? url.searchParams.get("pd_rd_i"))
+			: null;
+		const candidate = pathMatch ?? linkedMatch;
+		return candidate && /^[A-Z0-9]{10}$/i.test(candidate) ? candidate.toUpperCase() : null;
+	}
+
+	extractCardProductId(el: Element): string | null {
+		const ownAsin = el.getAttribute("data-asin")?.trim().toUpperCase();
+		if (ownAsin && /^[A-Z0-9]{10}$/.test(ownAsin)) {
+			return ownAsin;
+		}
+		const nestedAsin = el
+			.querySelector("[data-asin]")
+			?.getAttribute("data-asin")
+			?.trim()
+			.toUpperCase();
+		if (nestedAsin && /^[A-Z0-9]{10}$/.test(nestedAsin)) {
+			return nestedAsin;
+		}
+		const linkHref = el
+			.querySelector<HTMLAnchorElement>('a[href*="/dp/"], a[href*="/gp/product/"]')
+			?.getAttribute("href");
+		if (linkHref) {
+			const match = linkHref.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:[/?]|$)/i)?.[1];
+			if (match) {
+				return match.toUpperCase();
+			}
+		}
+		return null;
 	}
 
 	extractPdp(doc: Document): Promise<ProductPayload | null> {

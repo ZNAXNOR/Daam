@@ -1,15 +1,22 @@
 import {
 	BatchIngestResponseSchema,
+	BatchVerdictsResponseSchema,
 	type BatchTelemetry,
 	type MiniVerdict,
 	type ProductIngestItem,
-	ProductIngestItemSchema,
 } from "@daam/contracts";
-import type { BatchIngestMessage } from "./messages";
+import type { BatchIngestMessage, GetMiniVerdictsMessage } from "./messages";
 import type { CarouselSelectors, PlatformAdapter } from "./platformAdapter";
 import { logger } from "../logger";
-import { insertMiniBadge } from "../ui/components/MiniBadge";
+import { insertMiniBadges } from "../ui/components/MiniBadge";
 import { sendRuntimeMessage } from "../utils/messaging";
+import {
+	createExtensionScheduler,
+	DEFAULT_PAGE_QUIET_GRACE_MS,
+	type ExtensionScheduler,
+	FRAME_BUDGET_MS,
+	waitForPageQuiet,
+} from "../utils/scheduler";
 
 type HarvestCard = {
 	element: Element;
@@ -18,17 +25,14 @@ type HarvestCard = {
 
 type ExtractedCardSource = "search" | "carousel";
 
-type IdleDeadlineLike = {
-	timeRemaining(): number;
-	didTimeout: boolean;
-};
-
-type IdleWindow = Window & {
-	requestIdleCallback?: (
-		callback: (deadline: IdleDeadlineLike) => void,
-		options?: { timeout: number },
-	) => number;
-};
+const VIEWPORT_ROOT_MARGIN = "250px";
+const VERDICT_DEBOUNCE_MS = 100;
+const MAX_VERDICTS_PER_REQUEST = 20;
+const MAX_BADGES_PER_FRAME = 3;
+const MAX_CACHED_VERDICTS = 500;
+const MUTATION_SETTLE_MS = 1_500;
+const ANCHOR_FALLBACK_QUIET_MS = 2_000;
+const DEV_QUIET_CYCLE_MS = 3_000;
 
 interface BatchHarvesterOptions {
 	adapter: PlatformAdapter;
@@ -62,25 +66,43 @@ export class BatchHarvester {
 	private readonly validAsins = new Set<string>();
 	private readonly matchedCards = new Set<Element>();
 	private readonly telemetryOnlySent = new Set<string>();
-	private readonly queue: HarvestCard[] = [];
+	private readonly visibleQueue: HarvestCard[] = [];
+	private readonly offscreenQueue: HarvestCard[] = [];
 	private queuedElements = new WeakSet<Element>();
-	private readonly pendingAddedSubtrees = new Set<Element>();
-	private needsFullRescan = false;
-	private readonly idleWindow = window as IdleWindow;
+	private observedViewportCards = new WeakSet<Element>();
+	private readonly visibleCards = new Set<Element>();
+	private readonly pendingVerdictIds = new Set<string>();
+	private readonly inFlightVerdictIds = new Set<string>();
 	private readonly badgeUpdates = new Map<string, MiniVerdict>();
+
+	private viewportObserver: IntersectionObserver | null = null;
 	private carouselObserver: IntersectionObserver | null = null;
 	private addedNodesObserver: MutationObserver | null = null;
-	private idleScheduled = false;
-	private isScrolling = false;
+	private scheduler: ExtensionScheduler | null = null;
+	private unsubscribeVisibility: (() => void) | null = null;
+	private abortController: AbortController | null = null;
+
+	private visibleHarvestRunning = false;
+	private offscreenHarvestRunning = false;
+	private backseatReady = false;
+	private domDirty = false;
+	private dirtyWhileHidden = false;
+	private anchorFallbackRanForCycle = false;
+	private devCycleCompletedForRoute = false;
+	private breakageScanCompletedForRoute = false;
 	private badgeFrameScheduled = false;
-	private flushTimer: ReturnType<typeof setTimeout> | null = null;
-	private hydrationRetryTimer: ReturnType<typeof setTimeout> | null = null;
-	private scrollTimer: ReturnType<typeof setTimeout> | null = null;
-	private addedSubtreeTimer: ReturnType<typeof setTimeout> | null = null;
 	private flushing = false;
 	private devCallbackErrorLogged = false;
 	private selectorDebugEnabled = false;
+
+	private verdictFetchTimer: ReturnType<typeof setTimeout> | null = null;
+	private flushTimer: ReturnType<typeof setTimeout> | null = null;
+	private hydrationRetryTimer: ReturnType<typeof setTimeout> | null = null;
+	private mutationSettleTimer: ReturnType<typeof setTimeout> | null = null;
+	private anchorFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+	private devQuietTimer: ReturnType<typeof setTimeout> | null = null;
 	private selectorDebugTimer: ReturnType<typeof setTimeout> | null = null;
+
 	private failedCards = new Map<Element, HarvestCard["source"]>();
 	private readonly hydrationRetryCards = new Map<Element, HarvestCard["source"]>();
 	private cardRetryCounts = new WeakMap<Element, number>();
@@ -102,17 +124,59 @@ export class BatchHarvester {
 		return enabled ? this.options.adapter.getCarouselSelectors() : null;
 	}
 
+	private cacheVerdict(productId: string, verdict: MiniVerdict): void {
+		if (this.cachedVerdicts.size >= MAX_CACHED_VERDICTS && !this.cachedVerdicts.has(productId)) {
+			const oldestKey = this.cachedVerdicts.keys().next().value;
+			if (oldestKey) {
+				this.cachedVerdicts.delete(oldestKey);
+			}
+		}
+		this.cachedVerdicts.set(productId, verdict);
+	}
+
 	start(): void {
+		this.abortController?.abort();
+		this.abortController = new AbortController();
+		this.unsubscribeVisibility?.();
+		this.scheduler?.dispose();
+		this.scheduler = createExtensionScheduler();
+		this.unsubscribeVisibility = this.scheduler.visibility.onVisibilityChange((visible) => {
+			if (!visible || !this.dirtyWhileHidden) {
+				return;
+			}
+			this.dirtyWhileHidden = false;
+			if (this.backseatReady) {
+				this.scheduleMutationSettle();
+			}
+		});
+
+		// Fast Read Lane: observe existing cards immediately for viewport-only verdict fetches & badges.
+		this.initViewportObserver();
+		this.observeExistingViewportCards();
+
+		// Deaf & dumb MutationObserver for dynamic updates.
+		this.observeAddedNodes();
+
+		// Backseat Write Lane: defer full scraping & POST ingestion until page is quiet.
+		void this.startBackseatLane(this.abortController.signal);
+	}
+
+	private async startBackseatLane(signal: AbortSignal): Promise<void> {
+		await waitForPageQuiet(DEFAULT_PAGE_QUIET_GRACE_MS, signal);
+		if (signal.aborted) {
+			return;
+		}
+		this.backseatReady = true;
 		if (this.options.pageType === "listing") {
-			this.scanSearch();
+			this.scanSearch(false);
 			if (this.getActiveCarouselSelectors()) {
 				this.observeCarousels();
 			}
 		} else {
 			this.observeCarousels();
 		}
-		this.observeAddedNodes();
-		window.addEventListener("scroll", this.handleScroll, { passive: true });
+		this.scheduleQuietAnchorFallback();
+		this.scheduleDevQuietCycle();
 	}
 
 	setSelectorDebugEnabled(enabled: boolean): void {
@@ -131,11 +195,15 @@ export class BatchHarvester {
 	}
 
 	rescanSearch(reset = false): void {
-		if (this.options.pageType === "listing") {
-			if (reset) {
-				this.resetSearchState();
-			}
-			this.scanSearch();
+		if (this.options.pageType !== "listing") {
+			return;
+		}
+		if (reset) {
+			this.resetSearchState();
+		}
+		this.observeExistingViewportCards();
+		if (this.backseatReady) {
+			this.scanSearch(true);
 			if (this.getActiveCarouselSelectors()) {
 				this.observeCarousels();
 			}
@@ -146,100 +214,472 @@ export class BatchHarvester {
 		if (this.options.pageType !== "listing") {
 			return;
 		}
+		this.scheduler?.cancelLane("P1");
+		this.scheduler?.cancelLane("P2");
 		this.capturedAsins.clear();
 		this.observedAsins.clear();
 		this.validAsins.clear();
 		this.matchedCards.clear();
 		this.cardsByAsin.clear();
+		this.telemetryOnlySent.clear();
+		this.inFlightVerdictIds.clear();
+		this.cachedVerdicts.clear();
 		this.queuedElements = new WeakSet<Element>();
-		this.queue.length = 0;
+		this.observedViewportCards = new WeakSet<Element>();
+		this.visibleCards.clear();
+		this.pendingVerdictIds.clear();
+		this.visibleQueue.length = 0;
+		this.offscreenQueue.length = 0;
 		this.badgeUpdates.clear();
-		this.pendingAddedSubtrees.clear();
-		this.needsFullRescan = false;
+		this.domDirty = false;
+		this.dirtyWhileHidden = false;
+		this.anchorFallbackRanForCycle = false;
+		this.devCycleCompletedForRoute = false;
+		this.breakageScanCompletedForRoute = false;
 		this.failedCards.clear();
 		this.hydrationRetryCards.clear();
 		this.cardRetryCounts = new WeakMap<Element, number>();
-		if (this.addedSubtreeTimer !== null) {
-			clearTimeout(this.addedSubtreeTimer);
-			this.addedSubtreeTimer = null;
+		this.clearBackseatTimers();
+	}
+
+	/**
+	 * Sweeps disconnected DOM elements from internal collections and unobserves them
+	 * so Amazon pagination/filtering never leaks detached DOM subtrees.
+	 */
+	pruneDetachedElements(): number {
+		let pruned = 0;
+		const unobserve = (el: Element): void => {
+			this.viewportObserver?.unobserve(el);
+			this.carouselObserver?.unobserve(el);
+		};
+
+		for (const [productId, cards] of this.cardsByAsin) {
+			for (const card of cards) {
+				if (!card.isConnected) {
+					cards.delete(card);
+					unobserve(card);
+					pruned += 1;
+				}
+			}
+			if (cards.size === 0) {
+				this.cardsByAsin.delete(productId);
+			}
+		}
+
+		for (const card of this.matchedCards) {
+			if (!card.isConnected) {
+				this.matchedCards.delete(card);
+				unobserve(card);
+				pruned += 1;
+			}
+		}
+
+		for (const card of this.visibleCards) {
+			if (!card.isConnected) {
+				this.visibleCards.delete(card);
+				unobserve(card);
+				pruned += 1;
+			}
+		}
+
+		for (const card of this.failedCards.keys()) {
+			if (!card.isConnected) {
+				this.failedCards.delete(card);
+				unobserve(card);
+				pruned += 1;
+			}
+		}
+
+		for (const card of this.hydrationRetryCards.keys()) {
+			if (!card.isConnected) {
+				this.hydrationRetryCards.delete(card);
+				unobserve(card);
+				pruned += 1;
+			}
+		}
+
+		return pruned;
+	}
+
+	private clearBackseatTimers(): void {
+		if (this.verdictFetchTimer !== null) {
+			clearTimeout(this.verdictFetchTimer);
+			this.verdictFetchTimer = null;
+		}
+		if (this.mutationSettleTimer !== null) {
+			clearTimeout(this.mutationSettleTimer);
+			this.mutationSettleTimer = null;
+		}
+		if (this.anchorFallbackTimer !== null) {
+			clearTimeout(this.anchorFallbackTimer);
+			this.anchorFallbackTimer = null;
 		}
 		if (this.hydrationRetryTimer !== null) {
 			clearTimeout(this.hydrationRetryTimer);
 			this.hydrationRetryTimer = null;
 		}
+		if (this.devQuietTimer !== null) {
+			clearTimeout(this.devQuietTimer);
+			this.devQuietTimer = null;
+		}
 	}
 
-	private readonly handleScroll = (): void => {
-		this.isScrolling = true;
-		if (this.scrollTimer !== null) {
-			clearTimeout(this.scrollTimer);
-		}
-		this.scrollTimer = setTimeout(() => {
-			this.isScrolling = false;
-			this.retryFailedCards();
-			this.scheduleIdleWork();
-			if (import.meta.env.DEV) {
-				this.runDevCallback(() => this.options.onDevExtractionCycleComplete?.());
-			}
-			this.maybeSendBreakageTelemetry();
-		}, 120);
-	};
+	teardown(): void {
+		this.abortController?.abort();
+		this.abortController = null;
+		this.unsubscribeVisibility?.();
+		this.unsubscribeVisibility = null;
+		this.scheduler?.dispose();
+		this.scheduler = null;
 
-	private scanSearch(): void {
-		const cardSelectors = this.options.adapter.getSearchCardSelectors();
-		if (cardSelectors.length === 0) {
+		if (this.selectorDebugTimer !== null) {
+			clearTimeout(this.selectorDebugTimer);
+			this.selectorDebugTimer = null;
+		}
+		if (this.flushTimer !== null) {
+			clearTimeout(this.flushTimer);
+			this.flushTimer = null;
+		}
+		this.clearBackseatTimers();
+
+		this.cardsByAsin.clear();
+		this.matchedCards.clear();
+		this.visibleCards.clear();
+		this.failedCards.clear();
+		this.hydrationRetryCards.clear();
+		this.cachedVerdicts.clear();
+		this.capturedAsins.clear();
+		this.observedAsins.clear();
+		this.validAsins.clear();
+		this.telemetryOnlySent.clear();
+		this.inFlightVerdictIds.clear();
+		this.pendingVerdictIds.clear();
+		this.pendingItems.clear();
+		this.badgeUpdates.clear();
+		this.visibleQueue.length = 0;
+		this.offscreenQueue.length = 0;
+		this.queuedElements = new WeakSet<Element>();
+		this.observedViewportCards = new WeakSet<Element>();
+		this.cardRetryCounts = new WeakMap<Element, number>();
+
+		this.addedNodesObserver?.disconnect();
+		this.carouselObserver?.disconnect();
+		this.viewportObserver?.disconnect();
+		this.addedNodesObserver = null;
+		this.carouselObserver = null;
+		this.viewportObserver = null;
+		if (import.meta.env.DEV) {
+			this.options.onDevDebugOverlayClear?.();
+		}
+	}
+
+	private initViewportObserver(): void {
+		this.viewportObserver?.disconnect();
+		this.viewportObserver = null;
+		if (typeof IntersectionObserver === "undefined") {
 			return;
 		}
-		this.enqueueCards(document, cardSelectors, "search");
-		for (const card of this.options.adapter.findAnchorFallbackCards(
-			document,
-			this.capturedAsins,
-		)) {
-			this.enqueueCardElement(card, "search-anchor");
+		this.viewportObserver = new IntersectionObserver(
+			(entries) => {
+				for (const entry of entries) {
+					if (entry.isIntersecting) {
+						this.visibleCards.add(entry.target);
+						this.handleCardEnteredViewport(entry.target);
+					} else {
+						this.visibleCards.delete(entry.target);
+					}
+				}
+			},
+			{ rootMargin: VIEWPORT_ROOT_MARGIN },
+		);
+	}
+
+	private observeCardInViewport(element: Element): void {
+		if (this.observedViewportCards.has(element)) {
+			return;
 		}
-		this.scheduleIdleWork();
+		this.observedViewportCards.add(element);
+		if (this.viewportObserver) {
+			this.viewportObserver.observe(element);
+		} else {
+			this.visibleCards.add(element);
+			this.handleCardEnteredViewport(element);
+		}
+	}
+
+	private observeExistingViewportCards(): void {
+		if (this.options.pageType === "listing") {
+			const compiled = this.options.adapter.getCompiledCardSelector();
+			if (compiled) {
+				try {
+					for (const card of document.querySelectorAll(compiled)) {
+						this.observeCardInViewport(card);
+					}
+				} catch {
+					for (const selector of this.options.adapter.getSearchCardSelectors()) {
+						try {
+							for (const card of document.querySelectorAll(selector)) {
+								this.observeCardInViewport(card);
+							}
+						} catch {
+							continue;
+						}
+					}
+				}
+			}
+		}
+		const carousel = this.getActiveCarouselSelectors();
+		if (carousel) {
+			for (const selector of carousel.card) {
+				try {
+					for (const card of document.querySelectorAll(selector)) {
+						this.observeCardInViewport(card);
+					}
+				} catch {
+					continue;
+				}
+			}
+		}
+	}
+
+	private handleCardEnteredViewport(card: Element): void {
+		const productId = this.options.adapter.extractCardProductId(card);
+		if (!productId) {
+			return;
+		}
+		this.observedAsins.add(productId);
+		this.addCardReference(productId, card);
+		const cached = this.cachedVerdicts.get(productId);
+		if (cached) {
+			this.badgeUpdates.set(productId, cached);
+			this.scheduleBadgeUpdates();
+			return;
+		}
+		if (
+			!this.pendingVerdictIds.has(productId) &&
+			!this.inFlightVerdictIds.has(productId)
+		) {
+			this.pendingVerdictIds.add(productId);
+			this.scheduleVerdictFetch();
+		}
+	}
+
+	private scheduleVerdictFetch(): void {
+		if (this.verdictFetchTimer !== null || this.pendingVerdictIds.size === 0) {
+			return;
+		}
+		this.verdictFetchTimer = setTimeout(() => {
+			this.verdictFetchTimer = null;
+			if (this.scheduler) {
+				void this.scheduler.schedule("P0", () => this.flushVerdictFetch());
+			} else {
+				void this.flushVerdictFetch();
+			}
+		}, VERDICT_DEBOUNCE_MS);
+	}
+
+	private async flushVerdictFetch(): Promise<void> {
+		if (this.pendingVerdictIds.size === 0) {
+			return;
+		}
+		const ids = [...this.pendingVerdictIds];
+		this.pendingVerdictIds.clear();
+		const locationKey = this.options.adapter.getLocationKey?.(document) ?? undefined;
+
+		for (let offset = 0; offset < ids.length; offset += MAX_VERDICTS_PER_REQUEST) {
+			const chunk = ids.slice(offset, offset + MAX_VERDICTS_PER_REQUEST);
+			for (const id of chunk) {
+				this.inFlightVerdictIds.add(id);
+			}
+			try {
+				const message: GetMiniVerdictsMessage = {
+					type: "GET_MINI_VERDICTS",
+					platform: this.options.adapter.platform,
+					ids: chunk,
+					...(locationKey ? { locationKey } : {}),
+				};
+				const response = await sendRuntimeMessage<unknown>(message);
+				const parsed = BatchVerdictsResponseSchema.safeParse(response);
+				if (parsed.success) {
+					for (const [productId, verdict] of Object.entries(parsed.data.verdicts)) {
+						this.cacheVerdict(productId, verdict);
+						this.badgeUpdates.set(productId, verdict);
+					}
+					this.scheduleBadgeUpdates();
+				}
+			} catch {
+				// Fast read lane must never throw or block page interaction.
+			} finally {
+				for (const id of chunk) {
+					this.inFlightVerdictIds.delete(id);
+				}
+			}
+		}
+	}
+
+	private scanSearch(includeAnchorFallback: boolean): void {
+		const compiled = this.options.adapter.getCompiledCardSelector();
+		if (compiled) {
+			this.enqueueCardsByCompiledSelector(document, compiled, "search");
+		} else {
+			const cardSelectors = this.options.adapter.getSearchCardSelectors();
+			if (cardSelectors.length > 0) {
+				this.enqueueCards(document, cardSelectors, "search");
+			}
+		}
+		if (includeAnchorFallback) {
+			this.runQuietAnchorFallback();
+		}
+		this.scheduleBackgroundHarvest();
 		if (this.hydrationRetryTimer === null) {
 			this.hydrationRetryTimer = setTimeout(() => {
 				this.hydrationRetryTimer = null;
 				this.retryFailedCards();
 			}, 1_500);
 		}
-		this.maybeSendBreakageTelemetry();
 	}
 
-	teardown(): void {
-		if (this.selectorDebugTimer !== null) {
-			clearTimeout(this.selectorDebugTimer);
-			this.selectorDebugTimer = null;
+	private runQuietAnchorFallback(): void {
+		if (this.options.pageType !== "listing" || this.anchorFallbackRanForCycle) {
+			return;
 		}
-		if (this.scrollTimer !== null) {
-			clearTimeout(this.scrollTimer);
-			this.scrollTimer = null;
-		}
-		if (this.addedSubtreeTimer !== null) {
-			clearTimeout(this.addedSubtreeTimer);
-			this.addedSubtreeTimer = null;
-		}
-		if (this.flushTimer !== null) {
-			clearTimeout(this.flushTimer);
-			this.flushTimer = null;
-		}
-		if (this.hydrationRetryTimer !== null) {
-			clearTimeout(this.hydrationRetryTimer);
-			this.hydrationRetryTimer = null;
-		}
-		this.pendingAddedSubtrees.clear();
-		this.needsFullRescan = false;
-		this.addedNodesObserver?.disconnect();
-		this.carouselObserver?.disconnect();
-		this.addedNodesObserver = null;
-		this.carouselObserver = null;
-		window.removeEventListener("scroll", this.handleScroll);
-		if (import.meta.env.DEV) {
-			this.options.onDevDebugOverlayClear?.();
+		this.anchorFallbackRanForCycle = true;
+		const execute = (): void => {
+			if (this.abortController?.signal.aborted) {
+				return;
+			}
+			for (const card of this.options.adapter.findAnchorFallbackCards(
+				document,
+				this.capturedAsins,
+			)) {
+				this.observeCardInViewport(card);
+				this.enqueueCardElement(card, "search-anchor");
+			}
+			this.scheduleBackgroundHarvest();
+			this.scheduleQuietBreakageCheck();
+		};
+		if (this.scheduler) {
+			void this.scheduler.schedule("P2", execute, {
+				signal: this.abortController?.signal,
+			});
+		} else {
+			execute();
 		}
 	}
 
+	private scheduleQuietAnchorFallback(): void {
+		if (this.options.pageType !== "listing") {
+			return;
+		}
+		if (this.anchorFallbackTimer !== null) {
+			clearTimeout(this.anchorFallbackTimer);
+		}
+		this.anchorFallbackTimer = setTimeout(() => {
+			this.anchorFallbackTimer = null;
+			if (!this.domDirty && !this.anchorFallbackRanForCycle) {
+				this.runQuietAnchorFallback();
+			}
+		}, ANCHOR_FALLBACK_QUIET_MS);
+	}
+
+	private scheduleQuietBreakageCheck(): void {
+		if (
+			this.options.pageType !== "listing" ||
+			this.breakageScanCompletedForRoute ||
+			!this.scheduler
+		) {
+			return;
+		}
+		void this.scheduler.schedule(
+			"P2",
+			() => {
+				if (
+					this.breakageScanCompletedForRoute ||
+					document.visibilityState !== "visible" ||
+					this.visibleQueue.length > 0 ||
+					this.offscreenQueue.length > 0 ||
+					this.hydrationRetryCards.size > 0 ||
+					this.pendingItems.size > 0
+				) {
+					return;
+				}
+				this.breakageScanCompletedForRoute = true;
+				this.collectAsins(document, this.observedAsins);
+				this.maybeSendBreakageTelemetry();
+			},
+			{ signal: this.abortController?.signal },
+		);
+	}
+
+	private scheduleDevQuietCycle(): void {
+		if (!import.meta.env.DEV || this.devCycleCompletedForRoute) {
+			return;
+		}
+		if (this.devQuietTimer !== null) {
+			clearTimeout(this.devQuietTimer);
+		}
+		this.devQuietTimer = setTimeout(() => {
+			this.devQuietTimer = null;
+			if (
+				this.devCycleCompletedForRoute ||
+				this.domDirty ||
+				this.visibleQueue.length > 0 ||
+				this.offscreenQueue.length > 0
+			) {
+				return;
+			}
+			const runDevCycle = (): void => {
+				if (this.devCycleCompletedForRoute) {
+					return;
+				}
+				this.devCycleCompletedForRoute = true;
+				this.runDevCallback(() => this.options.onDevExtractionCycleComplete?.());
+			};
+			if (this.scheduler) {
+				void this.scheduler.schedule("P2", runDevCycle, {
+					signal: this.abortController?.signal,
+				});
+			} else {
+				runDevCycle();
+			}
+		}, DEV_QUIET_CYCLE_MS);
+	}
+
+	private isIgnoredMutationNode(node: Node): boolean {
+		if (!(node instanceof Element)) {
+			return true;
+		}
+		return (
+			node.classList.contains("daam-mini-badge") ||
+			node.classList.contains("daam-mini-badge-host") ||
+			node.hasAttribute("data-daam-ui")
+		);
+	}
+
+	private scheduleMutationSettle(): void {
+		if (this.mutationSettleTimer !== null) {
+			clearTimeout(this.mutationSettleTimer);
+		}
+		this.mutationSettleTimer = setTimeout(() => {
+			this.mutationSettleTimer = null;
+			this.domDirty = false;
+			if (!this.backseatReady || document.hidden) {
+				if (document.hidden) {
+					this.dirtyWhileHidden = true;
+				}
+				return;
+			}
+			this.pruneDetachedElements();
+			this.rescanCards();
+			this.scheduleQuietAnchorFallback();
+			this.scheduleDevQuietCycle();
+		}, MUTATION_SETTLE_MS);
+	}
+
+	/**
+	 * Deaf & dumb MutationObserver: zero querySelectorAll, closest, or anchor fallback calls.
+	 * Ignores mutations when tab is hidden and debounces a single quiet scan after 1,500ms.
+	 */
 	private observeAddedNodes(): void {
 		const root = document.body ?? document.documentElement;
 		if (!root) {
@@ -247,99 +687,37 @@ export class BatchHarvester {
 		}
 
 		this.addedNodesObserver = new MutationObserver((records) => {
+			if (document.hidden) {
+				this.dirtyWhileHidden = true;
+				return;
+			}
+			let sawRelevantMutation = false;
 			for (const record of records) {
-				for (const node of record.addedNodes) {
-					if (
-						!(node instanceof Element) ||
-						node.closest(".daam-mini-badge, [data-daam-ui='true']")
-					) {
-						continue;
-					}
-					if (this.pendingAddedSubtrees.size >= 150) {
-						this.needsFullRescan = true;
-						break;
-					}
-					this.pendingAddedSubtrees.add(node);
-					if (this.pendingAddedSubtrees.size >= 150) {
-						this.needsFullRescan = true;
-						break;
+				if (record.target instanceof Element && !this.isIgnoredMutationNode(record.target)) {
+					for (const node of record.addedNodes) {
+						if (!this.isIgnoredMutationNode(node)) {
+							sawRelevantMutation = true;
+							break;
+						}
 					}
 				}
-				if (this.needsFullRescan) {
+				if (sawRelevantMutation) {
 					break;
 				}
 			}
-			if (this.pendingAddedSubtrees.size === 0 && !this.needsFullRescan) {
+			if (!sawRelevantMutation) {
 				return;
 			}
-			if (this.addedSubtreeTimer !== null) {
-				clearTimeout(this.addedSubtreeTimer);
+
+			this.domDirty = true;
+			this.anchorFallbackRanForCycle = false;
+			this.breakageScanCompletedForRoute = false;
+			this.scheduleMutationSettle();
+
+			if (this.backseatReady) {
+				this.scheduleQuietAnchorFallback();
+				this.scheduleDevQuietCycle();
 			}
-			this.addedSubtreeTimer = setTimeout(() => {
-				this.addedSubtreeTimer = null;
-				if (this.needsFullRescan) {
-					this.needsFullRescan = false;
-					this.pendingAddedSubtrees.clear();
-					this.rescanCards();
-					if (import.meta.env.DEV) {
-						this.runDevCallback(() => this.options.onDevExtractionCycleComplete?.());
-					}
-					this.maybeSendBreakageTelemetry();
-					return;
-				}
-				const pendingSubtrees = new Set(this.pendingAddedSubtrees);
-				this.pendingAddedSubtrees.clear();
-				const subtrees = [...pendingSubtrees].filter((subtree) => {
-					if (!subtree.isConnected) {
-						return false;
-					}
-					for (
-						let parent = subtree.parentElement;
-						parent;
-						parent = parent.parentElement
-					) {
-						if (pendingSubtrees.has(parent)) {
-							return false;
-						}
-					}
-					return true;
-				});
-				if (this.options.pageType === "listing") {
-					const cardSelectors = this.options.adapter.getSearchCardSelectors();
-					if (cardSelectors.length > 0) {
-						for (const subtree of subtrees) {
-							this.enqueueAddedSubtree(subtree, cardSelectors, "search");
-							for (const card of this.options.adapter.findAnchorFallbackCards(
-								subtree,
-								this.capturedAsins,
-							)) {
-								this.enqueueCardElement(card, "search-anchor");
-							}
-						}
-					}
-					const carouselSelectors = this.getActiveCarouselSelectors();
-					if (carouselSelectors) {
-						for (const subtree of subtrees) {
-							this.enqueueAddedSubtree(subtree, carouselSelectors.card, "carousel");
-						}
-					}
-					this.scheduleIdleWork();
-					if (import.meta.env.DEV) {
-						this.runDevCallback(() => this.options.onDevExtractionCycleComplete?.());
-					}
-					this.maybeSendBreakageTelemetry();
-					return;
-				}
-				const selectors = this.getActiveCarouselSelectors();
-				if (selectors) {
-					for (const subtree of subtrees) {
-						this.enqueueAddedSubtree(subtree, selectors.card, "carousel");
-					}
-					if (import.meta.env.DEV) {
-						this.runDevCallback(() => this.options.onDevExtractionCycleComplete?.());
-					}
-				}
-			}, 500);
 		});
 		this.addedNodesObserver.observe(root, {
 			childList: true,
@@ -399,6 +777,26 @@ export class BatchHarvester {
 		}
 	}
 
+	private enqueueCardsByCompiledSelector(
+		root: ParentNode,
+		compiledSelector: string,
+		source: HarvestCard["source"],
+	): void {
+		try {
+			if (root instanceof Element && root.matches(compiledSelector)) {
+				this.observeCardInViewport(root);
+				this.enqueueCardElement(root, source);
+			}
+			for (const element of root.querySelectorAll(compiledSelector)) {
+				this.observeCardInViewport(element);
+				this.enqueueCardElement(element, source);
+			}
+			this.scheduleBackgroundHarvest();
+		} catch {
+			this.enqueueCards(root, this.options.adapter.getSearchCardSelectors(), source);
+		}
+	}
+
 	private enqueueCards(
 		root: ParentNode,
 		selectors: string[],
@@ -418,125 +816,134 @@ export class BatchHarvester {
 			}
 		}
 		for (const element of elements) {
+			this.observeCardInViewport(element);
 			this.enqueueCardElement(element, source);
 		}
-		this.scheduleIdleWork();
-	}
-
-	private enqueueAddedSubtree(
-		subtree: Element,
-		selectors: string[],
-		source: HarvestCard["source"],
-	): void {
-		this.enqueueCards(subtree, selectors, source);
-		if (subtree.closest(".daam-mini-badge, [data-daam-ui='true']")) {
-			return;
-		}
-
-		const ancestors = new Set<Element>();
-		for (const selector of selectors) {
-			try {
-				const ancestor = subtree.closest(selector);
-				if (ancestor && ancestor !== subtree) {
-					ancestors.add(ancestor);
-				}
-			} catch {
-				continue;
-			}
-		}
-		for (const ancestor of ancestors) {
-			this.enqueueCardElement(ancestor, source);
-		}
-		this.scheduleIdleWork();
+		this.scheduleBackgroundHarvest();
 	}
 
 	private enqueueCardElement(element: Element, source: HarvestCard["source"]): void {
 		this.matchedCards.add(element);
-		this.collectAsins(element, this.observedAsins);
+		const quickId = this.options.adapter.extractCardProductId(element);
+		if (quickId) {
+			this.observedAsins.add(quickId);
+		}
 		if (this.queuedElements.has(element) || this.failedCards.has(element)) {
 			return;
 		}
 		this.queuedElements.add(element);
-		this.queue.push({ element, source });
+		const card: HarvestCard = { element, source };
+		if (this.visibleCards.has(element)) {
+			this.visibleQueue.push(card);
+		} else {
+			this.offscreenQueue.push(card);
+		}
 	}
 
-	private scheduleIdleWork(): void {
-		if (this.idleScheduled || this.isScrolling || this.queue.length === 0) {
-			return;
-		}
-		this.idleScheduled = true;
-		if (this.idleWindow.requestIdleCallback) {
-			this.idleWindow.requestIdleCallback(this.processIdleSlice, { timeout: 1_000 });
-			return;
-		}
-		setTimeout(() => {
-			const startedAt = performance.now();
-			this.processIdleSlice({
-				didTimeout: false,
-				timeRemaining: () => Math.max(0, 8 - (performance.now() - startedAt)),
-			});
-		}, 100);
-	}
-
-	private readonly processIdleSlice = (deadline: IdleDeadlineLike): void => {
-		this.idleScheduled = false;
-		if (this.isScrolling) {
-			return;
-		}
-
-		let processed = 0;
-		while (
-			this.queue.length > 0 &&
-			!this.isScrolling &&
-			(deadline.didTimeout ? processed < 25 : deadline.timeRemaining() > 5)
-		) {
-			const card = this.queue.shift();
-			if (!card) {
-				continue;
-			}
-			this.queuedElements.delete(card.element);
-			let item: ProductIngestItem | null;
-			try {
-				item = this.processCard(card);
-			} catch (error) {
-				const source = card.source === "carousel" ? "carousel" : "search";
-				if (import.meta.env.DEV && this.options.onDevCardError) {
-					this.runDevCallback(() =>
-						this.options.onDevCardError?.(card.element, source, error),
-					);
-					processed += 1;
-					continue;
-				}
-				throw error;
-			}
-			if (import.meta.env.DEV) {
-				const source = card.source === "carousel" ? "carousel" : "search";
+	private processQueuedCard(card: HarvestCard): void {
+		this.queuedElements.delete(card.element);
+		let item: ProductIngestItem | null;
+		try {
+			item = this.processCard(card);
+		} catch (error) {
+			const source = card.source === "carousel" ? "carousel" : "search";
+			if (import.meta.env.DEV && this.options.onDevCardError) {
 				this.runDevCallback(() =>
-					this.options.onDevCardProcessed?.(card.element, item, source),
+					this.options.onDevCardError?.(card.element, source, error),
 				);
+				return;
 			}
-			processed += 1;
+			throw error;
+		}
+		if (import.meta.env.DEV) {
+			const source = card.source === "carousel" ? "carousel" : "search";
+			this.runDevCallback(() =>
+				this.options.onDevCardProcessed?.(card.element, item, source),
+			);
+		}
+	}
+
+	private scheduleBackgroundHarvest(): void {
+		if (!this.scheduler || !this.abortController) {
+			return;
+		}
+		const signal = this.abortController.signal;
+
+		if (!this.visibleHarvestRunning && this.visibleQueue.length > 0) {
+			this.visibleHarvestRunning = true;
+			void this.scheduler
+				.runSlices(
+					"P1",
+					() => {
+						const card = this.visibleQueue.shift();
+						if (!card) {
+							return false;
+						}
+						this.processQueuedCard(card);
+						return this.visibleQueue.length > 0;
+					},
+					{
+						budgetMs: FRAME_BUDGET_MS,
+						signal,
+						onSliceComplete: () => {
+							if (this.pendingItems.size > 0) {
+								this.debounceFlush();
+							}
+							this.scheduleBadgeUpdates();
+						},
+					},
+				)
+				.finally(() => {
+					this.visibleHarvestRunning = false;
+					if (this.visibleQueue.length > 0 && !signal.aborted) {
+						this.scheduleBackgroundHarvest();
+					}
+				});
 		}
 
-		if (this.queue.length > 0) {
-			this.scheduleIdleWork();
+		if (!this.offscreenHarvestRunning && this.offscreenQueue.length > 0) {
+			this.offscreenHarvestRunning = true;
+			void this.scheduler
+				.runSlices(
+					"P2",
+					() => {
+						const card = this.offscreenQueue.shift();
+						if (!card) {
+							return false;
+						}
+						this.processQueuedCard(card);
+						return this.offscreenQueue.length > 0;
+					},
+					{
+						budgetMs: FRAME_BUDGET_MS,
+						signal,
+						onSliceComplete: () => {
+							if (this.pendingItems.size > 0) {
+								this.debounceFlush();
+							}
+						},
+					},
+				)
+				.finally(() => {
+					this.offscreenHarvestRunning = false;
+					if (this.offscreenQueue.length > 0 && !signal.aborted) {
+						this.scheduleBackgroundHarvest();
+					} else if (!signal.aborted && this.visibleQueue.length === 0) {
+						if (import.meta.env.DEV) {
+							this.refreshSelectorDebugOverlay();
+							this.scheduleDevQuietCycle();
+						}
+						this.scheduleQuietBreakageCheck();
+					}
+				});
 		}
-		if (this.pendingItems.size > 0) {
-			this.debounceFlush();
-		}
-		this.scheduleBadgeUpdates();
-		if (import.meta.env.DEV) {
-			this.runDevCallback(() => this.options.onDevExtractionCycleComplete?.());
-			this.refreshSelectorDebugOverlay();
-		}
-		this.maybeSendBreakageTelemetry();
-	};
+	}
 
 	private collectAsins(root: ParentNode, target: Set<string>): void {
 		if (root instanceof Element) {
-			const ownAsin = root.getAttribute("data-asin")?.trim().toUpperCase();
-			if (ownAsin && /^[A-Z0-9]{10}$/.test(ownAsin)) {
-				target.add(ownAsin);
+			const ownId = this.options.adapter.extractCardProductId(root);
+			if (ownId) {
+				target.add(ownId);
 			}
 		}
 		for (const element of root.querySelectorAll("[data-asin]")) {
@@ -556,7 +963,6 @@ export class BatchHarvester {
 	}
 
 	getTelemetryCounts(): BatchTelemetry {
-		this.collectAsins(document, this.observedAsins);
 		return {
 			routePattern: this.options.adapter.normalizeRoutePattern(new URL(location.href)),
 			uniqueAsins: this.observedAsins.size,
@@ -578,7 +984,8 @@ export class BatchHarvester {
 			this.options.pageType !== "listing" ||
 			this.options.isExcludedUrl(location.href) ||
 			this.options.adapter.classifyPage(new URL(location.href), document) !== "listing" ||
-			this.queue.length > 0 ||
+			this.visibleQueue.length > 0 ||
+			this.offscreenQueue.length > 0 ||
 			this.hydrationRetryCards.size > 0 ||
 			this.pendingItems.size > 0
 		) {
@@ -600,6 +1007,28 @@ export class BatchHarvester {
 			items: [],
 			telemetry,
 		}).catch(() => logger.dataSendFailed());
+	}
+
+	private isLightweightValidItem(item: ProductIngestItem): boolean {
+		return (
+			typeof item.productId === "string" &&
+			item.productId.trim().length > 0 &&
+			typeof item.title === "string" &&
+			item.title.trim().length > 0 &&
+			typeof item.dealPrice === "number" &&
+			Number.isInteger(item.dealPrice) &&
+			item.dealPrice > 0 &&
+			(item.mrp === undefined ||
+				item.mrp === null ||
+				(typeof item.mrp === "number" &&
+					item.mrp > 0 &&
+					item.dealPrice <= item.mrp * 1.05)) &&
+			(item.couponDiscount === undefined ||
+				item.couponDiscount === null ||
+				(typeof item.couponDiscount === "number" &&
+					item.couponDiscount >= 0 &&
+					item.couponDiscount <= item.dealPrice))
+		);
 	}
 
 	private processCard(card: HarvestCard): ProductIngestItem | null {
@@ -635,32 +1064,16 @@ export class BatchHarvester {
 			}
 			return null;
 		}
-		const parsedItem = ProductIngestItemSchema.safeParse(item);
-		if (
-			!parsedItem.success ||
-			typeof parsedItem.data.dealPrice !== "number" ||
-			parsedItem.data.dealPrice <= 0 ||
-			(parsedItem.data.mrp !== undefined &&
-				parsedItem.data.mrp !== null &&
-				parsedItem.data.dealPrice > parsedItem.data.mrp * 1.05) ||
-			(parsedItem.data.couponDiscount !== undefined &&
-				parsedItem.data.couponDiscount !== null &&
-				parsedItem.data.couponDiscount > parsedItem.data.dealPrice)
-		) {
+		if (!this.isLightweightValidItem(item)) {
 			this.queuedElements.delete(card.element);
 			this.failedCards.set(card.element, card.source);
 			if (import.meta.env.DEV && this.options.onDevCardError) {
-				const details = parsedItem.success
-					? "The extracted item has an invalid price relationship."
-					: parsedItem.error.issues
-							.map((issue) => `${issue.path.join(".")}: ${issue.message}`)
-							.join("; ");
 				const source = card.source === "carousel" ? "carousel" : "search";
 				this.runDevCallback(() =>
 					this.options.onDevCardError?.(
 						card.element,
 						source,
-						new Error(`Invalid extracted batch item: ${details}`),
+						new Error("Invalid extracted batch item price or required fields."),
 					),
 				);
 			} else {
@@ -668,23 +1081,23 @@ export class BatchHarvester {
 			}
 			return null;
 		}
-		const validItem = parsedItem.data;
-		this.validAsins.add(validItem.productId.toUpperCase());
+		this.observedAsins.add(item.productId.toUpperCase());
+		this.validAsins.add(item.productId.toUpperCase());
 		this.failedCards.delete(card.element);
 		this.hydrationRetryCards.delete(card.element);
-		if (this.capturedAsins.has(validItem.productId)) {
-			this.addCardReference(validItem.productId, card.element);
-			const verdict = this.cachedVerdicts.get(validItem.productId);
+		if (this.capturedAsins.has(item.productId)) {
+			this.addCardReference(item.productId, card.element);
+			const verdict = this.cachedVerdicts.get(item.productId);
 			if (verdict) {
-				this.badgeUpdates.set(validItem.productId, verdict);
+				this.badgeUpdates.set(item.productId, verdict);
 			}
-			return validItem;
+			return item;
 		}
 
-		this.capturedAsins.add(validItem.productId);
-		this.addCardReference(validItem.productId, card.element);
-		this.pendingItems.set(validItem.productId, validItem);
-		return validItem;
+		this.capturedAsins.add(item.productId);
+		this.addCardReference(item.productId, card.element);
+		this.pendingItems.set(item.productId, item);
+		return item;
 	}
 
 	private runDevCallback(callback: () => void | undefined): void {
@@ -699,7 +1112,7 @@ export class BatchHarvester {
 	}
 
 	private refreshSelectorDebugOverlay(): void {
-		if (!import.meta.env.DEV || !this.selectorDebugEnabled) {
+		if (!import.meta.env.DEV || !this.selectorDebugEnabled || document.hidden) {
 			return;
 		}
 		if (this.selectorDebugTimer !== null) {
@@ -707,22 +1120,16 @@ export class BatchHarvester {
 		}
 		this.selectorDebugTimer = setTimeout(() => {
 			this.selectorDebugTimer = null;
-			const render = () => {
-				const extractedCards = [...this.cardsByAsin.values()].flatMap((cards) => [
-					...cards,
-				]);
-				const capturedAsins = new Set(this.capturedAsins);
-				this.options.onDevDebugOverlayUpdate?.(
-					extractedCards,
-					[...this.failedCards.keys()],
-					capturedAsins,
-				);
-			};
-			if (this.idleWindow.requestIdleCallback) {
-				this.idleWindow.requestIdleCallback(() => render(), { timeout: 1_500 });
-			} else {
-				render();
+			if (document.hidden) {
+				return;
 			}
+			const extractedCards = [...this.cardsByAsin.values()].flatMap((cards) => [...cards]);
+			const capturedAsins = new Set(this.capturedAsins);
+			this.options.onDevDebugOverlayUpdate?.(
+				extractedCards,
+				[...this.failedCards.keys()],
+				capturedAsins,
+			);
 		}, 1_000);
 	}
 
@@ -780,7 +1187,7 @@ export class BatchHarvester {
 			this.hydrationRetryCards.delete(card);
 			this.enqueueCardForRetry(card, source);
 		}
-		this.scheduleIdleWork();
+		this.scheduleBackgroundHarvest();
 	}
 
 	private enqueueCardForRetry(card: Element, source: HarvestCard["source"]): void {
@@ -788,12 +1195,17 @@ export class BatchHarvester {
 			return;
 		}
 		this.queuedElements.add(card);
-		this.queue.push({ element: card, source });
+		if (this.visibleCards.has(card)) {
+			this.visibleQueue.push({ element: card, source });
+		} else {
+			this.offscreenQueue.push({ element: card, source });
+		}
 	}
 
 	private rescanCards(): void {
+		this.observeExistingViewportCards();
 		if (this.options.pageType === "listing") {
-			this.scanSearch();
+			this.scanSearch(false);
 			if (this.getActiveCarouselSelectors()) {
 				this.observeCarousels();
 			}
@@ -834,7 +1246,7 @@ export class BatchHarvester {
 				}
 			}
 			for (const [productId, verdict] of Object.entries(parsed.data.verdicts)) {
-				this.cachedVerdicts.set(productId, verdict);
+				this.cacheVerdict(productId, verdict);
 				this.badgeUpdates.set(productId, verdict);
 			}
 			this.scheduleBadgeUpdates();
@@ -854,23 +1266,66 @@ export class BatchHarvester {
 			return;
 		}
 		this.badgeFrameScheduled = true;
-		requestAnimationFrame(() => {
+		const mountFrame = (): void => {
 			this.badgeFrameScheduled = false;
+			const selectors = this.options.adapter.getPriceSelectors(this.options.pageType);
+			if (selectors.length === 0) {
+				this.badgeUpdates.clear();
+				return;
+			}
+
+			const batch: Array<{
+				card: Element;
+				priceSelectors: string[];
+				verdict: MiniVerdict;
+			}> = [];
 			for (const [productId, verdict] of this.badgeUpdates) {
+				if (batch.length >= MAX_BADGES_PER_FRAME) {
+					break;
+				}
 				const cards = this.cardsByAsin.get(productId);
 				if (!cards) {
+					this.badgeUpdates.delete(productId);
 					continue;
 				}
+				let hasRemainingVisible = false;
 				for (const card of cards) {
-					if (card.isConnected) {
-						const selectors = this.options.adapter.getPriceSelectors(this.options.pageType);
-						if (selectors.length > 0) {
-							insertMiniBadge(card, selectors, verdict);
-						}
+					if (!card.isConnected) {
+						this.visibleCards.delete(card);
+						cards.delete(card);
+						continue;
 					}
+					if (!this.visibleCards.has(card)) {
+						continue;
+					}
+					if (batch.length >= MAX_BADGES_PER_FRAME) {
+						hasRemainingVisible = true;
+						break;
+					}
+					batch.push({ card, priceSelectors: selectors, verdict });
+				}
+				if (!hasRemainingVisible) {
+					this.badgeUpdates.delete(productId);
 				}
 			}
-			this.badgeUpdates.clear();
+
+			if (batch.length > 0) {
+				insertMiniBadges(batch);
+			}
+
+			if (this.badgeUpdates.size > 0) {
+				this.scheduleBadgeUpdates();
+			}
+		};
+
+		requestAnimationFrame(() => {
+			if (this.scheduler) {
+				void this.scheduler.schedule("P0", mountFrame, {
+					signal: this.abortController?.signal,
+				});
+			} else {
+				mountFrame();
+			}
 		});
 	}
 }

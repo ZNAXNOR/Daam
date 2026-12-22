@@ -1,5 +1,5 @@
 {
-	"version": "2026.12.1",
+	"version": "2026.12.2",
 	"schemaVersion": 1,
 	"amazon_in": {
 		"asin": ["input#ASIN", "input[name='ASIN']", "[data-asin]"],
@@ -82,8 +82,7 @@
 				"[data-testid=\"deal-card\"]",
 				"#gridItemRoot",
 				".octopus-pc-item",
-				".s-card-container",
-				"[data-asin]:not([data-asin=\"\"])"
+				".s-card-container"
 			],
 			"title": [
 				"h2 span",
@@ -155,8 +154,7 @@
 				".a-carousel-card",
 				"td.comparison_baseitem_column",
 				"td.comparison_other_attribute_data",
-				"#sims-fbt [data-asin]",
-				"[data-asin]:not([data-asin=\"\"])"
+				"#sims-fbt [data-asin]"
 			],
 			"price": [
 				".a-price[data-a-color='base'] .a-offscreen",

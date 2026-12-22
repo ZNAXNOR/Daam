@@ -31,6 +31,7 @@ import { logger } from "../src/logger";
 import { watchForChanges } from "../src/utils/observer";
 import { sendRuntimeMessage } from "../src/utils/messaging";
 import { captureScopedDomHtml } from "../src/utils/domPruner";
+import { DEFAULT_PAGE_QUIET_GRACE_MS, waitForPageQuiet } from "../src/utils/scheduler";
 
 const CHIP_HOST_ID = "daam-chip-host";
 const PRIMARY_ANCHOR = "#corePriceDisplay_desktop_feature_div";
@@ -38,7 +39,21 @@ const FALLBACK_ANCHORS = ["#corePrice_feature_div", "#apex_desktop", "#title"];
 const ANCHOR_TIMEOUT_MS = 4_000;
 const INTELLIGENCE_CACHE_TTL_MS = 15 * 60 * 1000;
 const SELECTOR_DEBUG_KEY = "daam_selector_debug_enabled";
+const MAX_UPLOADED_SNAPSHOT_FINGERPRINTS = 100;
 const uploadedSnapshotFingerprints = new Set<string>();
+
+function trackUploadedSnapshotFingerprint(fingerprint: string): void {
+	if (
+		!uploadedSnapshotFingerprints.has(fingerprint) &&
+		uploadedSnapshotFingerprints.size >= MAX_UPLOADED_SNAPSHOT_FINGERPRINTS
+	) {
+		const oldest = uploadedSnapshotFingerprints.values().next().value;
+		if (oldest !== undefined) {
+			uploadedSnapshotFingerprints.delete(oldest);
+		}
+	}
+	uploadedSnapshotFingerprints.add(fingerprint);
+}
 
 function countSelectorHits(selectors: unknown): Record<string, number> {
 	const counts: Record<string, number> = {};
@@ -89,7 +104,7 @@ function queueRequestedSnapshot(
 	) {
 		return;
 	}
-	uploadedSnapshotFingerprints.add(requested.fingerprint);
+	trackUploadedSnapshotFingerprint(requested.fingerprint);
 	const capture = (): void => {
 		try {
 			const metrics = harvester.getTelemetryCounts();
@@ -130,32 +145,35 @@ function queueRequestedSnapshot(
 	}
 }
 
-async function configureSelectorDebug(harvester: BatchHarvester): Promise<void> {
+function configureSelectorDebug(harvester: BatchHarvester): () => void {
 	if (!import.meta.env.DEV) {
-		return;
+		return () => undefined;
 	}
-	try {
-		const stored = await browser.storage.local.get(SELECTOR_DEBUG_KEY);
-		harvester.setSelectorDebugEnabled(stored[SELECTOR_DEBUG_KEY] === true);
-	} catch {
-		harvester.setSelectorDebugEnabled(false);
-	}
-	browser.storage.onChanged.addListener((changes, areaName) => {
+	void browser.storage.local
+		.get(SELECTOR_DEBUG_KEY)
+		.then((stored) => harvester.setSelectorDebugEnabled(stored[SELECTOR_DEBUG_KEY] === true))
+		.catch(() => harvester.setSelectorDebugEnabled(false));
+	const listener = (
+		changes: Record<string, { newValue?: unknown }>,
+		areaName: string,
+	): void => {
 		if (areaName !== "local" || !changes[SELECTOR_DEBUG_KEY]) {
 			return;
 		}
 		harvester.setSelectorDebugEnabled(changes[SELECTOR_DEBUG_KEY].newValue === true);
-	});
+	};
+	browser.storage.onChanged.addListener(listener);
+	return () => browser.storage.onChanged.removeListener(listener);
 }
 
+const initialUrlAdapter = new AmazonInAdapter();
+
 function getUrlAsin(url: string): string | null {
-	const parsed = new URL(url);
-	const pathAsin = parsed.pathname.match(/\/(?:dp|gp\/product)\/([A-Z0-9]{10})(?:\/|$)/i)?.[1];
-	const linkedAsin = /^\/l(?:\/|$)/i.test(parsed.pathname)
-		? (parsed.searchParams.get("asin") ?? parsed.searchParams.get("pd_rd_i"))
-		: null;
-	const productId = pathAsin ?? linkedAsin;
-	return productId && /^[A-Z0-9]{10}$/i.test(productId) ? productId.toUpperCase() : null;
+	try {
+		return initialUrlAdapter.extractProductIdFromUrl(new URL(url));
+	} catch {
+		return null;
+	}
 }
 
 async function readCachedIntelligence(
@@ -214,6 +232,7 @@ export default defineContentScript({
 		if (isExcludedUrl(initialPageUrl, bundledExclusions)) {
 			return;
 		}
+		void sendRuntimeMessage({ type: "REFRESH_CONFIG_IF_STALE" }).catch(() => undefined);
 		let exclusions: ExclusionsConfig = bundledExclusions;
 		let devSnapshotModule: typeof import("../src/utils/devSnapshot") | null = null;
 		const createSnapshotTracker = (
@@ -300,9 +319,10 @@ export default defineContentScript({
 			const adapter = new AmazonInAdapter(selectors);
 			const selectorVersion = getActiveSelectorVersion();
 			const snapshotTracker = createSnapshotTracker(selectors);
-			if (import.meta.env.DEV && snapshotTracker && devSnapshotModule) {
-				devSnapshotModule.registerManualCaptureHotkey(snapshotTracker);
-			}
+			const disposeHotkey =
+				import.meta.env.DEV && snapshotTracker && devSnapshotModule
+					? devSnapshotModule.registerManualCaptureHotkey(snapshotTracker)
+					: () => undefined;
 			const harvester = new BatchHarvester({
 				adapter,
 				pageType: "listing",
@@ -312,8 +332,7 @@ export default defineContentScript({
 				...createDevHarvesterHooks(snapshotTracker),
 			});
 			harvester.start();
-			void configureSelectorDebug(harvester);
-			window.addEventListener("pagehide", () => harvester.teardown(), { once: true });
+			const disposeSelectorDebug = configureSelectorDebug(harvester);
 			const makeSearchDiagnostic = (): PageDiagnostic => ({
 				state: "search",
 				url: location.href,
@@ -349,8 +368,36 @@ export default defineContentScript({
 					}
 				}, 250);
 			};
+			const originalPushState = history.pushState.bind(history);
+			const originalReplaceState = history.replaceState.bind(history);
+			history.pushState = (...args) => {
+				originalPushState(...args);
+				handleSearchNavigation();
+			};
+			history.replaceState = (...args) => {
+				originalReplaceState(...args);
+				handleSearchNavigation();
+			};
+			const listingUrlObserver = watchForChanges(handleSearchNavigation);
 			window.addEventListener("popstate", handleSearchNavigation);
 			window.addEventListener("hashchange", handleSearchNavigation);
+			const cleanupListing = (): void => {
+				if (searchRescanTimer !== null) {
+					clearTimeout(searchRescanTimer);
+					searchRescanTimer = null;
+				}
+				history.pushState = originalPushState;
+				history.replaceState = originalReplaceState;
+				listingUrlObserver.disconnect();
+				window.removeEventListener("popstate", handleSearchNavigation);
+				window.removeEventListener("hashchange", handleSearchNavigation);
+				window.removeEventListener("pagehide", cleanupListing);
+				disposeSelectorDebug();
+				disposeHotkey();
+				snapshotTracker?.dispose();
+				harvester.teardown();
+			};
+			window.addEventListener("pagehide", cleanupListing);
 			browser.runtime.onMessage.addListener((message: unknown) => {
 				if (!isRecord(message) || typeof message.type !== "string") {
 					return;
@@ -409,14 +456,16 @@ export default defineContentScript({
 		const adapter = new AmazonInAdapter(selectors);
 		const selectorVersion = getActiveSelectorVersion();
 		const snapshotTracker = createSnapshotTracker(selectors);
-		if (import.meta.env.DEV && snapshotTracker && devSnapshotModule) {
-			devSnapshotModule.registerManualCaptureHotkey(snapshotTracker);
-		}
+		const disposePdpHotkey =
+			import.meta.env.DEV && snapshotTracker && devSnapshotModule
+				? devSnapshotModule.registerManualCaptureHotkey(snapshotTracker)
+				: () => undefined;
 
 		const initialMainProductId =
 			initialUrlAsin ??
 			document.querySelector<HTMLInputElement>("input#ASIN, input[name='ASIN']")?.value ??
 			null;
+		let pdpAbortController = new AbortController();
 		const carouselHarvester = new BatchHarvester({
 			adapter,
 			pageType: "pdp",
@@ -426,9 +475,7 @@ export default defineContentScript({
 			isExcludedUrl: (url) => adapter.isExcluded(new URL(url), exclusions),
 			...createDevHarvesterHooks(snapshotTracker),
 		});
-		carouselHarvester.start();
-		void configureSelectorDebug(carouselHarvester);
-		window.addEventListener("pagehide", () => carouselHarvester.teardown(), { once: true });
+		const disposePdpSelectorDebug = configureSelectorDebug(carouselHarvester);
 
 		let chip: Chip | null = null;
 		let chipHost: HTMLElement | null = null;
@@ -841,6 +888,30 @@ export default defineContentScript({
 			if (isProductIntelligenceResponse(result)) {
 				renderIntelligence(payload, result);
 				cacheIntelligence(productId ?? payload.productId, result);
+				void ingestionPromise.then(async (ingestion) => {
+					if (
+						!ingestion.success ||
+						payload.dealPrice === result.stats.currentPrice ||
+						activeRequestId !== requestId ||
+						location.href !== pageUrl
+					) {
+						return;
+					}
+					const refreshed = await sendRuntimeMessage<unknown>({
+						type: "FETCH_PRODUCT_INTELLIGENCE",
+						platform: "amazon_in",
+						productId: payload.productId,
+						requestId: `${crypto.randomUUID()}-refresh`,
+					}).catch(() => null);
+					if (
+						isProductIntelligenceResponse(refreshed) &&
+						activeRequestId === requestId &&
+						location.href === pageUrl
+					) {
+						renderIntelligence(payload, refreshed);
+						cacheIntelligence(productId ?? payload.productId, refreshed);
+					}
+				});
 				return;
 			}
 			if (cachedIntelligence) {
@@ -897,7 +968,6 @@ export default defineContentScript({
 			}
 		});
 
-		void runExtraction(true);
 		const anchor = await waitForAnchor();
 		if (!anchor) {
 			logger.chipMountFailed();
@@ -926,6 +996,15 @@ export default defineContentScript({
 			currentState ?? { status: "loading", context: makeContext(initialUrlAsin) },
 			() => retryCurrent(),
 		);
+
+		// Backseat Write Lane: defer full PDP DOM scrape, POST /api/v1/ingest, and carousel harvesting.
+		void waitForPageQuiet(DEFAULT_PAGE_QUIET_GRACE_MS, pdpAbortController.signal).then(() => {
+			if (pdpAbortController.signal.aborted) {
+				return;
+			}
+			carouselHarvester.start();
+			void runExtraction(true);
+		});
 		const pageObserver = watchForChanges(() => {
 			if (chipHost && !chipHost.isConnected) {
 				void waitForAnchor().then((nextAnchor) => {
@@ -949,34 +1028,46 @@ export default defineContentScript({
 		});
 		const handleNavigation = (): void => {
 			cancelHydrationRetry();
+			pdpAbortController.abort();
+			pdpAbortController = new AbortController();
 			void runExtraction(true);
 		};
-		window.addEventListener("popstate", handleNavigation);
-		window.addEventListener("hashchange", handleNavigation);
-		window.addEventListener("pagehide", () => {
-			cancelHydrationRetry();
-			pageObserver.disconnect();
-			carouselHarvester.teardown();
-		});
-		window.addEventListener("pageshow", (event: PageTransitionEvent) => {
+		const handlePageShow = (event: PageTransitionEvent): void => {
 			if (event.persisted) {
 				void runExtraction(true);
 			}
-		});
-		document.addEventListener(
-			"change",
-			(event: Event) => {
-				const target = event.target;
-				if (
-					target instanceof Element &&
-					target.closest("#nav-search, #twotabsearchtextbox, [data-daam-ui='true']")
-				) {
-					return;
-				}
-				void runExtraction(false);
-			},
-			true,
-		);
+		};
+		const handleDocumentChange = (event: Event): void => {
+			const target = event.target;
+			if (
+				target instanceof Element &&
+				target.closest("#nav-search, #twotabsearchtextbox, [data-daam-ui='true']")
+			) {
+				return;
+			}
+			void runExtraction(false);
+		};
+		const cleanupPdp = (): void => {
+			cancelHydrationRetry();
+			pdpAbortController.abort();
+			pageObserver.disconnect();
+			window.removeEventListener("popstate", handleNavigation);
+			window.removeEventListener("hashchange", handleNavigation);
+			window.removeEventListener("pageshow", handlePageShow);
+			window.removeEventListener("pagehide", cleanupPdp);
+			document.removeEventListener("change", handleDocumentChange, true);
+			disposePdpSelectorDebug();
+			disposePdpHotkey();
+			snapshotTracker?.dispose();
+			chip?.destroy();
+			chip = null;
+			carouselHarvester.teardown();
+		};
+		window.addEventListener("popstate", handleNavigation);
+		window.addEventListener("hashchange", handleNavigation);
+		window.addEventListener("pagehide", cleanupPdp);
+		window.addEventListener("pageshow", handlePageShow);
+		document.addEventListener("change", handleDocumentChange, true);
 	},
 });
 

@@ -96,6 +96,9 @@ export function updateAmazonSelectorDebug(
 	failedCards: readonly Element[],
 	capturedAsins: ReadonlySet<string>,
 ): void {
+	if (typeof document !== "undefined" && document.hidden) {
+		return;
+	}
 	for (const element of outlinedElements) {
 		element.style.removeProperty("outline");
 		element.style.removeProperty("cursor");

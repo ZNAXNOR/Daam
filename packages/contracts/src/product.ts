@@ -229,6 +229,45 @@ export const MiniVerdictSchema = z.object({
 
 export type MiniVerdict = z.infer<typeof MiniVerdictSchema>;
 
+const VerdictProductIdSchema = z.string().trim().min(1).max(128);
+
+export const BatchVerdictsQuerySchema = z.object({
+	platform: StorePlatformSchema,
+	ids: z.preprocess(
+		(value) => {
+			const rawList =
+				typeof value === "string"
+					? value.split(",")
+					: Array.isArray(value)
+						? value.filter((item): item is string => typeof item === "string")
+						: null;
+			if (!rawList) {
+				return value;
+			}
+			const seen = new Set<string>();
+			const deduped: string[] = [];
+			for (const entry of rawList) {
+				const trimmed = entry.trim();
+				if (trimmed.length > 0 && !seen.has(trimmed)) {
+					seen.add(trimmed);
+					deduped.push(trimmed);
+				}
+			}
+			return deduped;
+		},
+		z.array(VerdictProductIdSchema).min(1).max(20),
+	),
+	locationKey: LocationKeySchema.optional(),
+});
+
+export type BatchVerdictsQuery = z.infer<typeof BatchVerdictsQuerySchema>;
+
+export const BatchVerdictsResponseSchema = z.object({
+	verdicts: z.record(z.string(), MiniVerdictSchema),
+});
+
+export type BatchVerdictsResponse = z.infer<typeof BatchVerdictsResponseSchema>;
+
 export const BatchIngestResponseSchema = z.object({
 	ingestedCount: z.number().int().nonnegative(),
 	skippedCount: z.number().int().nonnegative(),
