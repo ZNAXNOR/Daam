@@ -65,6 +65,65 @@ export function getProductStorePrice(
   return Number.isFinite(Number(val)) ? Number(val) : null;
 }
 
+const ACCESSORY_KEYWORDS = [
+  'case',
+  'cover',
+  'tempered',
+  'glass',
+  'charger',
+  'cable',
+  'adapter',
+  'pouch',
+  'strap',
+  'skin',
+] as const;
+
+const ACCESSORY_PATTERN = new RegExp(`\\b(?:${ACCESSORY_KEYWORDS.join('|')})s?\\b`);
+
+export function scoreProductRelevance(product: Product, rawQuery: string): number {
+  const query = normaliseSearchText(rawQuery);
+  if (!query) return 0;
+
+  const title = normaliseSearchText(product.name);
+  const queryTokens = query.split(/\s+/).filter(Boolean);
+  const titleTokens = new Set(title.split(/\s+/).filter(Boolean));
+
+  let score = 0;
+
+  // Exact, prefix, and phrase title matches rank highest.
+  if (title === query) {
+    score += 1000;
+  } else if (title.startsWith(query)) {
+    score += 400;
+  } else if (title.includes(query)) {
+    score += 250;
+  }
+
+  // Reward per-word and full-query word coverage in the title.
+  let matchedWords = 0;
+  for (const token of queryTokens) {
+    if (titleTokens.has(token)) {
+      score += 60;
+      matchedWords += 1;
+    } else if (title.includes(token)) {
+      score += 35;
+      matchedWords += 1;
+    }
+  }
+  if (queryTokens.length > 0 && matchedWords === queryTokens.length) {
+    score += 300;
+  }
+
+  // Demote accessories unless the user explicitly searched for one.
+  const queryAsksAccessory = ACCESSORY_PATTERN.test(query);
+  const titleIsAccessory = ACCESSORY_PATTERN.test(title);
+  if (!queryAsksAccessory && titleIsAccessory) {
+    score -= 500;
+  }
+
+  return score;
+}
+
 export async function copyToClipboardSafe(text: string): Promise<boolean> {
   if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
     try {

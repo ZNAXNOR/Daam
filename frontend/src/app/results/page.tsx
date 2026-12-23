@@ -10,6 +10,7 @@ import { ProductArtwork } from '@/components/ProductArtwork';
 import { ResultsGridSkeleton, RetryErrorBanner } from '@/components/AsyncStates';
 
 const SORT_OPTIONS: readonly { mode: SortMode; label: string }[] = [
+  { mode: 'relevance', label: 'Relevance' },
   { mode: 'price-asc', label: 'Lowest price first' },
   { mode: 'price-desc', label: 'Highest price first' },
   { mode: 'stores-desc', label: 'Most stores available' },
@@ -147,7 +148,7 @@ function ResultsContent() {
 
   const isSortOpen = activeDropdown === 'sort';
   const activeSortLabel =
-    SORT_OPTIONS.find((opt) => opt.mode === currentSortMode)?.label ?? 'Lowest price first';
+    SORT_OPTIONS.find((opt) => opt.mode === currentSortMode)?.label ?? 'Relevance';
   const rawQuery = activeSearchQuery.trim();
 
   const commitPriceBounds = () => {

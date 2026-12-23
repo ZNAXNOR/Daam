@@ -62,11 +62,12 @@ import {
   normaliseSearchText,
   productMatchesCategory,
   productSearchHaystack,
+  scoreProductRelevance,
 } from '@/lib/format';
 import { buildProfilePassUrl, buildRoundedQrSvg } from '@/lib/qr';
 
 export type ThemeMode = 'light' | 'dark';
-export type SortMode = 'price-asc' | 'price-desc' | 'stores-desc' | 'name-asc';
+export type SortMode = 'relevance' | 'price-asc' | 'price-desc' | 'stores-desc' | 'name-asc';
 export type OnboardingMode = 'first-time' | 'repeater';
 export type DropdownId =
   | 'none'
@@ -494,7 +495,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
 
   const [activeShoppingCategory, setActiveShoppingCategory] = useState<ShoppingCategory>('All Shopping');
   const [activeSearchQuery, setActiveSearchQuery] = useState<string>('');
-  const [currentSortMode, setSortMode] = useState<SortMode>('price-asc');
+  const [currentSortMode, setSortMode] = useState<SortMode>('relevance');
   const [selectedBrands, setSelectedBrands] = useState<Set<string>>(() => new Set());
   const [activeStoreFilters, setActiveStoreFilters] = useState<Set<string>>(
     () => new Set(retailersConfig.map((s) => s.key)),
@@ -1575,12 +1576,23 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
         return matchBrand && matchSpec && matchPrice;
       })
       .sort((a, b) => {
+        if (currentSortMode === 'relevance') {
+          const scoreDiff =
+            scoreProductRelevance(b, activeSearchQuery) -
+            scoreProductRelevance(a, activeSearchQuery);
+          if (scoreDiff !== 0) return scoreDiff;
+          const storeDiff = b._offers.length - a._offers.length;
+          if (storeDiff !== 0) return storeDiff;
+          if (a._minPrice !== b._minPrice) return a._minPrice - b._minPrice;
+          return a.name.localeCompare(b.name);
+        }
         if (currentSortMode === 'price-desc') return b._minPrice - a._minPrice;
         if (currentSortMode === 'stores-desc') return b._offers.length - a._offers.length;
         if (currentSortMode === 'name-asc') return a.name.localeCompare(b.name);
         return a._minPrice - b._minPrice;
       });
   }, [
+    activeSearchQuery,
     currentSortMode,
     getAvailableStoreOffers,
     maxPriceFilter,

@@ -1651,25 +1651,31 @@ async function launchMarketplaceTabs(query: string, urls: string[]): Promise<{ l
 	}
 	if (tabIds.length > 0 && typeof browser.tabs.group === "function") {
 		try {
-			const groupId = await browser.tabs.group({ tabIds: tabIds as [number, ...number[]] });
-			const tabGroupsApi = (
-				browser as typeof browser & {
-					tabGroups?: {
-						update: (
-							groupId: number,
-							updateProperties: { title?: string; color?: string },
-						) => Promise<unknown>;
-					};
+			const hasTabGroups =
+				typeof browser.permissions?.contains === "function"
+					? await browser.permissions.contains({ permissions: ["tabGroups"] }).catch(() => false)
+					: false;
+			if (hasTabGroups) {
+				const groupId = await browser.tabs.group({ tabIds: tabIds as [number, ...number[]] });
+				const tabGroupsApi = (
+					browser as typeof browser & {
+						tabGroups?: {
+							update: (
+								groupId: number,
+								updateProperties: { title?: string; color?: string },
+							) => Promise<unknown>;
+						};
+					}
+				).tabGroups;
+				if (tabGroupsApi?.update) {
+					await tabGroupsApi.update(groupId, {
+						title: `Daam · ${query}`,
+						color: "grey",
+					});
 				}
-			).tabGroups;
-			if (tabGroupsApi?.update) {
-				await tabGroupsApi.update(groupId, {
-					title: `Daam · ${query}`,
-					color: "grey",
-				});
 			}
 		} catch {
-			// Grouping is optional if browser window state rejects it.
+			// Grouping is optional if permission is not granted or window rejects it.
 		}
 	}
 	return { launched: tabIds.length };

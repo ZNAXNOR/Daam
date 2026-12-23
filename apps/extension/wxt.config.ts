@@ -57,7 +57,8 @@ export default defineConfig({
 	manifest: (env) => ({
 		name: "Daam — Price Intelligence",
 		description: "Crowdsourced price verification and fake-discount detector.",
-		permissions: ["storage", "alarms", "tabs", "tabGroups"],
+		permissions: ["storage", "alarms"],
+		optional_permissions: ["tabGroups"],
 		host_permissions: Array.from(
 			new Set([
 				`${apiOrigin}/*`,

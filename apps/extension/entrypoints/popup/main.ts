@@ -133,6 +133,15 @@ const searchForm = el(
 	searchShell,
 );
 
+const searchCaption = el("p", {
+	className: "daam-search-caption",
+	id: "daam-search-caption",
+	"aria-live": "polite",
+	textContent: "Opens 2 selected store tabs",
+});
+
+const searchBlock = el("div", { className: "daam-search-block" }, searchForm, searchCaption);
+
 const tabsContainer = el("div", {
 	className: "daam-tabs",
 	role: "tablist",
@@ -179,7 +188,7 @@ const popupMain = el(
 	"main",
 	{ className: "daam-popup", "aria-label": "Daam Search Hub" },
 	el("header", { className: "daam-header" }, brandLink, activePill),
-	searchForm,
+	searchBlock,
 	tabsContainer,
 	el(
 		"section",
@@ -330,6 +339,11 @@ function updateSummary(): void {
 		selectedCount > 0
 			? `Search across ${selectedCount} ${storeWord}...`
 			: "Select at least 1 store...";
+	searchCaption.textContent =
+		selectedCount > 0
+			? `Opens ${selectedCount} selected store ${selectedCount === 1 ? "tab" : "tabs"}`
+			: "Select at least 1 store";
+	searchCaption.setAttribute("data-empty", String(selectedCount === 0));
 }
 
 function renderStores(): void {
@@ -409,27 +423,33 @@ async function launchTabsDirectly(query: string, urls: string[]): Promise<void> 
 	}
 	if (tabIds.length > 0 && typeof browser.tabs.group === "function") {
 		try {
-			const groupId = await browser.tabs.group({
-				tabIds: tabIds as [number, ...number[]],
-			});
-			const tabGroupsApi = (
-				browser as typeof browser & {
-					tabGroups?: {
-						update: (
-							groupId: number,
-							updateProperties: { title?: string; color?: string },
-						) => Promise<unknown>;
-					};
-				}
-			).tabGroups;
-			if (tabGroupsApi?.update) {
-				await tabGroupsApi.update(groupId, {
-					title: `Daam · ${query}`,
-					color: "grey",
+			const hasTabGroups =
+				typeof browser.permissions?.contains === "function"
+					? await browser.permissions.contains({ permissions: ["tabGroups"] }).catch(() => false)
+					: false;
+			if (hasTabGroups) {
+				const groupId = await browser.tabs.group({
+					tabIds: tabIds as [number, ...number[]],
 				});
+				const tabGroupsApi = (
+					browser as typeof browser & {
+						tabGroups?: {
+							update: (
+								groupId: number,
+								updateProperties: { title?: string; color?: string },
+							) => Promise<unknown>;
+						};
+					}
+				).tabGroups;
+				if (tabGroupsApi?.update) {
+					await tabGroupsApi.update(groupId, {
+						title: `Daam · ${query}`,
+						color: "grey",
+					});
+				}
 			}
 		} catch {
-			// Grouping optional if window rejects it.
+			// Grouping is optional if permission is not granted or window rejects it.
 		}
 	}
 }
