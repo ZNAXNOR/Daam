@@ -55,8 +55,8 @@ export const DAAM_ACCENT_PALETTE: readonly AccentPaletteItem[] = [
 export const POPULAR_SEARCH_CHIPS: readonly string[] = [
   'Samsung Galaxy S24 FE',
   'Apple iPhone 16',
-  'OnePlus 12',
   'Aashirvaad Atta',
+  'Dolo 650',
 ] as const;
 
 export function formatJoinedSince(date: Date = new Date()): string {

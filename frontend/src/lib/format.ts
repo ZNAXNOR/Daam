@@ -16,9 +16,27 @@ export function normaliseSearchText(s: string | null | undefined): string {
 
 export function productSearchHaystack(p: Product): string {
   return normaliseSearchText(
-    [p.name, p.brand, p.variant, p.subtitle, p.category, ...p.tags, ...p.specifications].join(' '),
+    [
+      p.id,
+      p.canonicalId ?? '',
+      ...(p.rawGroupAsins ?? []),
+      p.name,
+      p.brand,
+      p.variant,
+      p.subtitle,
+      p.category,
+      ...p.tags,
+      ...p.specifications,
+    ].join(' '),
   );
 }
+
+const CATEGORY_GROUPS: Record<string, string[]> = {
+  'e-commerce': ['e-commerce', 'smartphones', 'electronics', 'audio'],
+  'quick commerce': ['quick commerce', 'groceries', 'grocery'],
+  pharma: ['pharma', 'pharmacy', 'medicines'],
+  'lab tests': ['lab tests', 'labs', 'diagnostics'],
+};
 
 export function productMatchesCategory(
   product: Product,
@@ -26,6 +44,11 @@ export function productMatchesCategory(
   retailers: readonly RetailerConfig[],
 ): boolean {
   if (!category || category === 'All Shopping') return true;
+  const prodCat = product.category.trim().toLowerCase();
+  const targetCat = category.trim().toLowerCase();
+  const allowedCats = CATEGORY_GROUPS[targetCat] ?? [targetCat];
+  if (allowedCats.includes(prodCat)) return true;
+
   return retailers.some(
     (store) =>
       store.group === category &&

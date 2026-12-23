@@ -85,13 +85,17 @@
 				".s-card-container"
 			],
 			"title": [
-				"h2 span",
+				"[data-cy=\"title-recipe\"] a h2 span",
+				"a h2 span",
 				"h2 a span",
+				"[data-cy=\"title-recipe\"] h2[aria-label] span",
+				"[data-cy=\"title-recipe\"] h2.a-text-normal span",
+				"h2.a-text-normal span",
 				".p13n-sc-truncate",
 				"[class*=\"p13n-sc-css-line-clamp\"]",
-				"[data-cy=\"title-recipe\"] h2 span",
 				"[data-testid=\"product-card-title\"]",
 				".octopus-pc-asin-title",
+				"h2 span",
 				"img[alt]",
 				"a[href*='/dp/']",
 				"a[href*='/gp/product/']"
@@ -141,8 +145,10 @@
 				"[id^=\"anonCarousel\"]"
 			],
 			"title": [
-				"h2 span",
+				"a h2 span",
 				"h2 a span",
+				"h2.a-text-normal span",
+				"h2 span",
 				".p13n-sc-truncate",
 				"[class*=\"p13n-sc-css-line-clamp\"]",
 				"img[alt]",

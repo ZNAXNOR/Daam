@@ -58,11 +58,28 @@ import type {
 } from "../src/harvesting/messages";
 import { computeDHashFromUrl } from "../src/hashing/dhash";
 import type { SnapshotRequest } from "../src/utils/devSnapshot";
+import {
+	isLocalProductDetailResponse,
+	type LocalProductDetailResponse,
+} from "../src/api/localApi";
 import { logger } from "../src/logger";
 
 interface ProductMessage {
 	type: "INGEST";
 	payload: ProductPayload;
+	productUrl?: string;
+}
+
+interface FetchLocalProductDetailMessage {
+	type: "FETCH_LOCAL_PRODUCT_DETAIL";
+	productId: string;
+	requestId: string;
+}
+
+interface LaunchMarketplaceSearchMessage {
+	type: "LAUNCH_MARKETPLACE_SEARCH";
+	query: string;
+	urls: string[];
 }
 
 interface FetchGlobalStatsMessage {
@@ -112,6 +129,8 @@ type DaamRuntimeMessage =
 	| RefreshConfigMessage
 	| FetchGlobalStatsMessage
 	| FetchProductIntelligenceMessage
+	| FetchLocalProductDetailMessage
+	| LaunchMarketplaceSearchMessage
 	| CancelProductIntelligenceMessage
 	| InspectActiveTabMessage
 	| TriggerManualFetchMessage
@@ -160,6 +179,7 @@ interface SyncStatus {
 
 interface PendingIngestion {
 	payload: ProductPayload;
+	productUrl?: string;
 	queuedAt: number;
 	attempts: number;
 	nextAttemptAt: number;
@@ -589,13 +609,25 @@ async function deferIngestion(key: string, item: PendingIngestion): Promise<bool
 	return result.willRetry;
 }
 
-async function requestPendingIngestion(payload: ProductPayload): Promise<Response> {
+async function requestPendingIngestion(
+	payload: ProductPayload,
+	productUrl?: string,
+): Promise<Response> {
+	const endpoint = `${API_URL}/api/products/ingest`;
+	const bodyPayload = productUrl ? { ...payload, product_url: productUrl } : payload;
 	for (let attempt = 0; attempt < 2; attempt += 1) {
 		try {
-			const response = await fetchWithTimeout(`${API_URL}/api/v1/ingest`, {
+			console.log("[Daam Sync] Calling", endpoint, {
+				attempt: attempt + 1,
+				productId: payload.productId,
+				dealPrice: payload.dealPrice,
+				mrp: payload.mrp,
+				inStock: payload.inStock,
+			});
+			const response = await fetchWithTimeout(endpoint, {
 				method: "POST",
 				headers: await apiHeaders({ "Content-Type": "application/json" }),
-				body: JSON.stringify(payload),
+				body: JSON.stringify(bodyPayload),
 				keepalive: true,
 			});
 			if (attempt === 0 && isRetryableStatus(response.status)) {
@@ -617,9 +649,15 @@ async function requestPendingIngestion(payload: ProductPayload): Promise<Respons
 async function sendPendingIngestion(key: string, item: PendingIngestion): Promise<unknown> {
 	try {
 		await setSyncStatus("pushing");
-		const response = await requestPendingIngestion(item.payload);
+		const response = await requestPendingIngestion(item.payload, item.productUrl);
 
 		if (!response.ok) {
+			const errorText = await response.text().catch(() => "");
+			console.warn("[Daam Sync] POST /api/products/ingest rejected:", {
+				status: response.status,
+				productId: item.payload.productId,
+				body: errorText.slice(0, 300),
+			});
 			if (isRetryableStatus(response.status)) {
 				const willRetry = await deferIngestion(key, item);
 				await setSyncStatus(
@@ -630,7 +668,9 @@ async function sendPendingIngestion(key: string, item: PendingIngestion): Promis
 				await removePendingIfCurrent(key, item);
 				await setSyncStatus("error", `Sync error (${response.status})`);
 			}
-			logger.dataSendFailed();
+			if (import.meta.env.DEV) {
+				logger.dataSendFailed();
+			}
 			return {
 				success: false,
 				status: response.status,
@@ -643,27 +683,49 @@ async function sendPendingIngestion(key: string, item: PendingIngestion): Promis
 			success: boolean;
 			action: string;
 			productId: string;
+			snapshotAppended?: boolean;
 		};
-		if (result.success && result.action === "INSERTED_PRICE_CHANGE") {
+		console.log("[Daam Sync] POST /api/products/ingest ok:", {
+			status: response.status,
+			action: result.action,
+			productId: result.productId,
+			snapshotAppended: result.snapshotAppended,
+		});
+		if (
+			result.success &&
+			(result.action === "INSERTED_NEW" || result.action === "INSERTED_PRICE_CHANGE")
+		) {
 			try {
 				await incrementUserContributions(1);
 			} catch {
-				logger.contributionUpdateFailed();
+				if (import.meta.env.DEV) {
+					logger.contributionUpdateFailed();
+				}
 			}
 		}
 		await removePendingIfCurrent(key, item);
 		await browser.storage.session.set({
-			[`daam:last-sent:${item.payload.platform}:${item.payload.productId}`]: Date.now(),
+			[`daam:last-sent:${item.payload.platform}:${item.payload.productId}`]: {
+				at: Date.now(),
+				price: item.payload.dealPrice,
+			},
 		});
 		await setSyncStatus("pushed");
 		return result;
 	} catch (error) {
+		console.warn("[Daam Sync] POST /api/products/ingest network error:", {
+			url: `${API_URL}/api/products/ingest`,
+			productId: item.payload.productId,
+			error: error instanceof Error ? error.message : String(error),
+		});
 		const willRetry = await deferIngestion(key, item);
 		await setSyncStatus(
 			"error",
 			willRetry ? "API unavailable; retrying" : "Sync retry limit reached",
 		);
-		logger.dataSendFailed();
+		if (import.meta.env.DEV) {
+			logger.dataSendFailed();
+		}
 		return {
 			success: false,
 			status: 0,
@@ -722,23 +784,55 @@ async function resolveImageHash(
 	return computed;
 }
 
-async function enqueueIngestion(payload: ProductPayload): Promise<unknown> {
+async function enqueueIngestion(
+	payload: ProductPayload,
+	productUrl?: string,
+): Promise<unknown> {
+	console.log("[Daam Sync] Received INGEST:", {
+		platform: payload.platform,
+		productId: payload.productId,
+		title: payload.title.slice(0, 80),
+		dealPrice: payload.dealPrice,
+		mrp: payload.mrp,
+		inStock: payload.inStock,
+	});
 	const imageHash =
 		payload.imageHash ?? (await resolveImageHash(payload.productId, payload.imageUrl));
 	const enrichedPayload: ProductPayload = imageHash ? { ...payload, imageHash } : payload;
 	const key = pendingKey(enrichedPayload);
 	const lastSentKey = `daam:last-sent:${enrichedPayload.platform}:${enrichedPayload.productId}`;
-	const lastSent = (await browser.storage.session.get(lastSentKey))[lastSentKey];
+	const rawLastSent = (await browser.storage.session.get(lastSentKey))[lastSentKey];
+	const lastSentAt =
+		typeof rawLastSent === "number"
+			? rawLastSent
+			: typeof rawLastSent === "object" &&
+				  rawLastSent !== null &&
+				  "at" in rawLastSent &&
+				  typeof (rawLastSent as { at?: unknown }).at === "number"
+				? (rawLastSent as { at: number }).at
+				: null;
+	const lastSentPrice =
+		typeof rawLastSent === "object" &&
+		rawLastSent !== null &&
+		"price" in rawLastSent &&
+		typeof (rawLastSent as { price?: unknown }).price === "number"
+			? (rawLastSent as { price: number }).price
+			: null;
+	const samePriceRecently =
+		lastSentAt !== null &&
+		Date.now() - lastSentAt < DEBOUNCE_MS &&
+		(lastSentPrice === null || lastSentPrice === enrichedPayload.dealPrice);
 	const item = await updatePendingQueue((queue) => {
 		const pending = queue[key];
 		if (pending) {
 			return pending;
 		}
-		if (typeof lastSent === "number" && Date.now() - lastSent < DEBOUNCE_MS) {
+		if (samePriceRecently) {
 			return null;
 		}
 		const next: PendingIngestion = {
 			payload: enrichedPayload,
+			...(productUrl ? { productUrl } : {}),
 			queuedAt: Date.now(),
 			attempts: 0,
 			nextAttemptAt: Date.now(),
@@ -747,7 +841,11 @@ async function enqueueIngestion(payload: ProductPayload): Promise<unknown> {
 		return next;
 	});
 	if (!item) {
-		return { success: true, skipped: true };
+		console.log("[Daam Sync] Skipped INGEST (debounced same ASIN & price within 5m):", {
+			productId: enrichedPayload.productId,
+			dealPrice: enrichedPayload.dealPrice,
+		});
+		return { success: true, skipped: true, action: "SKIPPED_DEBOUNCED" };
 	}
 	await scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	return processPendingIngestion(key, item);
@@ -1181,20 +1279,43 @@ async function sendBatchIngestion(
 			"pushing",
 			`Indexing ${parsedRequest.data.items.length} items from ${sourceLabel}`,
 		);
+		const outboundItems = parsedRequest.data.items.map((item) => {
+			if (
+				parsedRequest.data.platform === "amazon_in" &&
+				/^[A-Z0-9]{10}$/i.test(item.productId)
+			) {
+				return {
+					...item,
+					product_url: `https://www.amazon.in/dp/${item.productId.toUpperCase()}`,
+				};
+			}
+			return item;
+		});
+		const batchEndpoint = `${API_URL}/api/v1/ingest/batch`;
+		console.log("[Daam Sync] Calling", batchEndpoint, {
+			platform: parsedRequest.data.platform,
+			source: sourceLabel,
+			itemCount: outboundItems.length,
+		});
 		const response = await fetchWithTimeout(
-			`${API_URL}/api/v1/ingest/batch`,
+			batchEndpoint,
 			{
 				method: "POST",
 				headers: await apiHeaders({
 					"Content-Type": "application/json",
 					[BATCH_ID_HEADER]: batchId,
 				}),
-				body: JSON.stringify(parsedRequest.data),
+				body: JSON.stringify({ ...parsedRequest.data, items: outboundItems }),
 				keepalive: true,
 			},
 			BATCH_REQUEST_TIMEOUT_MS,
 		);
 		if (!response.ok) {
+			console.warn("[Daam Sync] POST /api/v1/ingest/batch rejected:", {
+				status: response.status,
+				source: sourceLabel,
+				itemCount: outboundItems.length,
+			});
 			logger.dataSendFailed();
 			const batch = (await readPendingBatches())[batchId];
 			if (
@@ -1249,6 +1370,12 @@ async function sendBatchIngestion(
 		}
 
 		await removePendingBatch(batchId);
+		console.log("[Daam Sync] POST /api/v1/ingest/batch ok:", {
+			status: response.status,
+			source: sourceLabel,
+			ingestedCount: result.data.ingestedCount,
+			skippedCount: result.data.skippedCount,
+		});
 		await requestScopedSnapshot(queueInfo.sourceTabId, result.data.requestedSnapshot);
 		await setSyncStatus(
 			"pushed",
@@ -1496,118 +1623,250 @@ async function getMiniVerdictsFromCacheOrApi(
 	return { verdicts };
 }
 
+async function launchMarketplaceTabs(query: string, urls: string[]): Promise<{ launched: number }> {
+	const cleanUrls = urls.filter(
+		(url) => typeof url === "string" && (url.startsWith("https://") || url.startsWith("http://")),
+	);
+	if (cleanUrls.length === 0) {
+		return { launched: 0 };
+	}
+	const tabIds: number[] = [];
+	for (let index = 0; index < cleanUrls.length; index += 1) {
+		if (index > 0) {
+			// Stagger tab opens by 300ms so retailer sites and browser CPU aren't spiked.
+			await delay(300);
+		}
+		const url = cleanUrls[index];
+		if (!url) {
+			continue;
+		}
+		try {
+			const created = await browser.tabs.create({ url, active: false });
+			if (typeof created.id === "number") {
+				tabIds.push(created.id);
+			}
+		} catch {
+			// Keep opening remaining tabs if one URL fails.
+		}
+	}
+	if (tabIds.length > 0 && typeof browser.tabs.group === "function") {
+		try {
+			const groupId = await browser.tabs.group({ tabIds: tabIds as [number, ...number[]] });
+			const tabGroupsApi = (
+				browser as typeof browser & {
+					tabGroups?: {
+						update: (
+							groupId: number,
+							updateProperties: { title?: string; color?: string },
+						) => Promise<unknown>;
+					};
+				}
+			).tabGroups;
+			if (tabGroupsApi?.update) {
+				await tabGroupsApi.update(groupId, {
+					title: `Daam · ${query}`,
+					color: "grey",
+				});
+			}
+		} catch {
+			// Grouping is optional if browser window state rejects it.
+		}
+	}
+	return { launched: tabIds.length };
+}
+
+async function handleRuntimeMessage(
+	message: DaamRuntimeMessage,
+	sender: { tab?: { id?: number } },
+): Promise<unknown> {
+	if (import.meta.env.DEV && message.type === "DEV_SNAPSHOT_SEND") {
+		return forwardDevSnapshot("snapshot", message.payload);
+	}
+	if (import.meta.env.DEV && message.type === "DEV_SNAPSHOT_RESOLVE") {
+		return forwardDevSnapshot("resolve", {
+			issueId: message.issueId,
+			sessionId: message.sessionId,
+		});
+	}
+	if (message.type === "REFRESH_CONFIG_IF_STALE") {
+		void refreshConfigsIfStale();
+		return { ok: true };
+	}
+	if (message.type === "GET_MINI_VERDICTS") {
+		return getMiniVerdictsFromCacheOrApi(message);
+	}
+	if (message.type === "INGEST_BATCH") {
+		return sendBatchIngestion(message, 0, sender.tab?.id);
+	}
+	if (message.type === "SELF_HEAL_SNAPSHOT") {
+		return sendSelfHealSnapshot(message.payload);
+	}
+	if (message.type === "FETCH_GLOBAL_STATS") {
+		return fetchGlobalStats();
+	}
+	if (message.type === "INSPECT_ACTIVE_TAB") {
+		return getActiveDiagnostic(false);
+	}
+	if (message.type === "TRIGGER_MANUAL_FETCH") {
+		return getActiveDiagnostic(true);
+	}
+
+	if (message.type === "LAUNCH_MARKETPLACE_SEARCH") {
+		const validCount = Array.isArray(message.urls)
+			? message.urls.filter(
+					(url) =>
+						typeof url === "string" &&
+						(url.startsWith("https://") || url.startsWith("http://")),
+				).length
+			: 0;
+		// Acknowledge immediately so popup closes cleanly while SW completes staggered opens.
+		void launchMarketplaceTabs(message.query, message.urls);
+		return { accepted: true, count: validCount };
+	}
+
+	if (message.type === "CANCEL_PRODUCT_INTELLIGENCE") {
+		intelligenceRequests.get(message.requestId)?.abort();
+		return { cancelled: true };
+	}
+
+	if (message.type === "FETCH_LOCAL_PRODUCT_DETAIL") {
+		const endpoint = `${API_URL}/api/products/${encodeURIComponent(message.productId)}`;
+		const controller = new AbortController();
+		intelligenceRequests.set(message.requestId, controller);
+		try {
+			const response = await fetchWithTimeout(endpoint, { signal: controller.signal });
+			if (!response.ok) {
+				return null;
+			}
+			const result: unknown = await response.json();
+			return isLocalProductDetailResponse(result)
+				? (result satisfies LocalProductDetailResponse)
+				: null;
+		} catch {
+			// Return null silently so offline/unseeded items show the calm Tracking price state.
+			return null;
+		} finally {
+			if (intelligenceRequests.get(message.requestId) === controller) {
+				intelligenceRequests.delete(message.requestId);
+			}
+		}
+	}
+
+	if (message.type === "FETCH_PRODUCT_INTELLIGENCE") {
+		const endpoint =
+			`${API_URL}/api/v1/product/` +
+			`${encodeURIComponent(message.platform)}/` +
+			`${encodeURIComponent(message.productId)}`;
+
+		const controller = new AbortController();
+		intelligenceRequests.set(message.requestId, controller);
+		try {
+			const response = await fetchWithTimeout(endpoint, { signal: controller.signal });
+			if (response.status === 404) {
+				return null;
+			}
+			if (!response.ok) {
+				if (import.meta.env.DEV) {
+					logger.dataFetchFailed();
+				}
+				return {
+					errorCode: "PRODUCT_FETCH_REJECTED",
+					reason: `Price history request failed with status ${response.status}.`,
+				};
+			}
+
+			const result: unknown = await response.json();
+			if (!isProductIntelligenceResponse(result)) {
+				if (import.meta.env.DEV) {
+					logger.dataFetchFailed();
+				}
+				return {
+					errorCode: "PRODUCT_FETCH_INVALID",
+					reason: "The price history response was invalid.",
+				};
+			}
+
+			return result satisfies ProductIntelligenceResponse;
+		} catch {
+			if (!controller.signal.aborted) {
+				if (import.meta.env.DEV) {
+					logger.dataFetchFailed();
+				}
+				return {
+					errorCode: "PRODUCT_FETCH_FAILED",
+					reason: "Could not reach the price history service within 12 seconds.",
+				};
+			}
+			return null;
+		} finally {
+			if (intelligenceRequests.get(message.requestId) === controller) {
+				intelligenceRequests.delete(message.requestId);
+			}
+		}
+	}
+
+	if (message.type === "INGEST") {
+		return enqueueIngestion(message.payload, message.productUrl);
+	}
+
+	return undefined;
+}
+
 export default defineBackground(() => {
 	browser.alarms.onAlarm.addListener((alarm) => {
 		if (alarm.name === RETRY_ALARM) {
-			void flushPendingIngestions();
-			void flushPendingBatchQueue();
+			void flushPendingIngestions().catch(() => undefined);
+			void flushPendingBatchQueue().catch(() => undefined);
 		} else if (alarm.name === CONFIG_REFRESH_ALARM) {
-			void refreshConfigsIfStale();
+			void refreshConfigsIfStale().catch(() => undefined);
 		}
 	});
 	browser.runtime.onStartup.addListener(() => {
-		void refreshConfigsIfStale();
-		void browser.alarms.create(CONFIG_REFRESH_ALARM, { periodInMinutes: 12 * 60 });
-		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
+		void refreshConfigsIfStale().catch(() => undefined);
+		void browser.alarms
+			.create(CONFIG_REFRESH_ALARM, { periodInMinutes: 12 * 60 })
+			.catch(() => undefined);
+		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS).catch(() => undefined);
 	});
 	browser.runtime.onInstalled.addListener(() => {
-		void getInstallId().catch(() => logger.dataSendFailed());
-		void refreshConfigsIfStale();
-		void browser.alarms.create(CONFIG_REFRESH_ALARM, { periodInMinutes: 12 * 60 });
-		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
+		void getInstallId().catch(() => undefined);
+		void refreshConfigsIfStale().catch(() => undefined);
+		void browser.alarms
+			.create(CONFIG_REFRESH_ALARM, { periodInMinutes: 12 * 60 })
+			.catch(() => undefined);
+		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS).catch(() => undefined);
 	});
 
-	browser.runtime.onMessage.addListener(
-		async (message: DaamRuntimeMessage, sender) => {
-		if (import.meta.env.DEV && message.type === "DEV_SNAPSHOT_SEND") {
-			return forwardDevSnapshot("snapshot", message.payload);
+	// Use the classic synchronous MV3 sendResponse + return true pattern so every
+	// Chromium version keeps the message port open cleanly without async-listener quirks.
+	browser.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse) => {
+		if (
+			typeof rawMessage !== "object" ||
+			rawMessage === null ||
+			!("type" in rawMessage) ||
+			typeof (rawMessage as { type?: unknown }).type !== "string"
+		) {
+			return false;
 		}
-		if (import.meta.env.DEV && message.type === "DEV_SNAPSHOT_RESOLVE") {
-			return forwardDevSnapshot("resolve", {
-				issueId: message.issueId,
-				sessionId: message.sessionId,
-			});
-		}
-		if (message.type === "REFRESH_CONFIG_IF_STALE") {
-			void refreshConfigsIfStale();
-			return { ok: true };
-		}
-		if (message.type === "GET_MINI_VERDICTS") {
-			return getMiniVerdictsFromCacheOrApi(message);
-		}
-		if (message.type === "INGEST_BATCH") {
-			return sendBatchIngestion(message, 0, sender.tab?.id);
-		}
-		if (message.type === "SELF_HEAL_SNAPSHOT") {
-			return sendSelfHealSnapshot(message.payload);
-		}
-		if (message.type === "FETCH_GLOBAL_STATS") {
-			return fetchGlobalStats();
-		}
-		if (message.type === "INSPECT_ACTIVE_TAB") {
-			return getActiveDiagnostic(false);
-		}
-		if (message.type === "TRIGGER_MANUAL_FETCH") {
-			return getActiveDiagnostic(true);
-		}
-
-		if (message.type === "CANCEL_PRODUCT_INTELLIGENCE") {
-			intelligenceRequests.get(message.requestId)?.abort();
-			return;
-		}
-
-		if (message.type === "FETCH_PRODUCT_INTELLIGENCE") {
-			const endpoint =
-				`${API_URL}/api/v1/product/` +
-				`${encodeURIComponent(message.platform)}/` +
-				`${encodeURIComponent(message.productId)}`;
-
-			const controller = new AbortController();
-			intelligenceRequests.set(message.requestId, controller);
-			try {
-				const response = await fetchWithTimeout(endpoint, { signal: controller.signal });
-				if (response.status === 404) {
-					return null;
+		void handleRuntimeMessage(rawMessage as DaamRuntimeMessage, sender).then(
+			(result) => {
+				try {
+					sendResponse(result);
+				} catch {
+					// Sender tab or popup may already be closed.
 				}
-				if (!response.ok) {
-					logger.dataFetchFailed();
-					return {
-						errorCode: "PRODUCT_FETCH_REJECTED",
-						reason: `Price history request failed with status ${response.status}.`,
-					};
+			},
+			(error: unknown) => {
+				if (import.meta.env.DEV) {
+					console.warn("[Daam] Runtime message handler error:", error);
 				}
-
-				const result: unknown = await response.json();
-				if (!isProductIntelligenceResponse(result)) {
-					logger.dataFetchFailed();
-					return {
-						errorCode: "PRODUCT_FETCH_INVALID",
-						reason: "The price history response was invalid.",
-					};
+				try {
+					sendResponse(undefined);
+				} catch {
+					// Sender tab or popup may already be closed.
 				}
-
-				return result satisfies ProductIntelligenceResponse;
-			} catch {
-				if (!controller.signal.aborted) {
-					logger.dataFetchFailed();
-					return {
-						errorCode: "PRODUCT_FETCH_FAILED",
-						reason: "Could not reach the price history service within 12 seconds.",
-					};
-				}
-				return null;
-			} finally {
-				if (intelligenceRequests.get(message.requestId) === controller) {
-					intelligenceRequests.delete(message.requestId);
-				}
-			}
-		}
-
-		if (message.type !== "INGEST") {
-			return;
-		}
-
-		return enqueueIngestion(message.payload);
-		},
-	);
+			},
+		);
+		return true;
+	});
 });

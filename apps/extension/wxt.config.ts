@@ -29,7 +29,7 @@ function readEnvValue(envPath: string, key: string): string | undefined {
 const apiUrl = (
 	readEnvValue(path.join(envDir, ".env"), "WXT_API_URL") ??
 	readEnvValue(path.join(__dirname, ".env"), "WXT_API_URL") ??
-	"http://localhost:3002"
+	"http://localhost:3000"
 ).replace(/\/$/, "");
 const apiOrigin = new URL(apiUrl).origin;
 const selectorsUrl =
@@ -40,7 +40,8 @@ const exclusionsUrl =
 	readEnvValue(path.join(envDir, ".env"), "WXT_EXCLUSIONS_URL") ??
 	readEnvValue(path.join(__dirname, ".env"), "WXT_EXCLUSIONS_URL") ??
 	`${apiUrl}/api/v1/config/exclusions`;
-const DEV_SNAPSHOT_PORT = 3000;
+// Keep WXT dev/snapshot server off port 3000 so it never collides with Next.js.
+const DEV_SNAPSHOT_PORT = 3003;
 let devSessionToken: string | undefined;
 
 // See https://wxt.dev/api/reference/wxt/interfaces/inlineconfig.html
@@ -56,16 +57,29 @@ export default defineConfig({
 	manifest: (env) => ({
 		name: "Daam — Price Intelligence",
 		description: "Crowdsourced price verification and fake-discount detector.",
-		permissions: ["storage", "alarms", "tabs"],
-		host_permissions: [
-			`${apiOrigin}/*`,
-			...AMAZON_DOMAINS,
-			"*://*.flipkart.com/*",
-			"https://raw.githubusercontent.com/*",
-			...(env.command === "serve"
-				? ["http://127.0.0.1/*", "http://localhost/*"]
-				: []),
-		],
+		permissions: ["storage", "alarms", "tabs", "tabGroups"],
+		host_permissions: Array.from(
+			new Set([
+				`${apiOrigin}/*`,
+				"http://localhost:3000/*",
+				"http://127.0.0.1:3000/*",
+				...AMAZON_DOMAINS,
+				"*://*.flipkart.com/*",
+				"*://*.1mg.com/*",
+				"*://*.orangehealth.in/*",
+				"*://*.pharmeasy.in/*",
+				"*://*.zeptonow.com/*",
+				"*://*.swiggy.com/*",
+				"*://*.blinkit.com/*",
+				"*://*.bigbasket.com/*",
+				"*://*.truemeds.in/*",
+				"*://*.netmeds.com/*",
+				"https://raw.githubusercontent.com/*",
+				...(env.command === "serve"
+					? ["http://127.0.0.1/*", "http://localhost/*"]
+					: []),
+			]),
+		),
 	}),
 	vite: (env) => {
 		const isDevServer = env.command === "serve";

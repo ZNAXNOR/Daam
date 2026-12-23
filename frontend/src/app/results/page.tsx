@@ -40,6 +40,10 @@ function ResultsContent() {
     setSelectedSpec,
     resetAllFilters,
     filteredProducts,
+    isCatalogLoading,
+    catalogError,
+    refreshCatalog,
+    upsertCatalogProducts,
     cart,
     cartStats,
     updateCartQuantity,
@@ -61,21 +65,61 @@ function ResultsContent() {
     setIsLoadingResults(true);
     setResultsError(null);
     try {
-      await searchProducts({ query: queryParam, category: activeShoppingCategory });
+      const fresh = await searchProducts({ query: queryParam, category: activeShoppingCategory });
+      if (fresh.length) {
+        upsertCatalogProducts(fresh);
+      } else {
+        await refreshCatalog();
+      }
     } catch {
       setResultsError('Unable to load search results. Please try again.');
     } finally {
       setIsLoadingResults(false);
     }
-  }, [activeShoppingCategory, queryParam]);
+  }, [activeShoppingCategory, queryParam, refreshCatalog, upsertCatalogProducts]);
 
   useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+
     if (queryParam || categoryParam) {
       applyScopeFromParams(queryParam, categoryParam);
     } else if (!activeSearchQuery) {
       applyScopeFromParams('', null);
     }
-    // Sync URL query params into scope when route query changes.
+
+    setIsLoadingResults(true);
+    setResultsError(null);
+    void searchProducts(
+      {
+        query: queryParam || undefined,
+        category:
+          categoryParam === 'Quick Commerce' ||
+          categoryParam === 'E-commerce' ||
+          categoryParam === 'Pharma' ||
+          categoryParam === 'Lab Tests'
+            ? categoryParam
+            : undefined,
+      },
+      controller.signal,
+    )
+      .then((liveRows) => {
+        if (!active) return;
+        if (liveRows.length) upsertCatalogProducts(liveRows);
+      })
+      .catch(() => {
+        if (!active || controller.signal.aborted) return;
+        setResultsError('Unable to reach local SQLite catalog API. Showing cached items if available.');
+      })
+      .finally(() => {
+        if (active) setIsLoadingResults(false);
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+    // Sync URL query params and refresh live SQLite results when route query changes.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [queryParam, categoryParam]);
 
@@ -350,11 +394,14 @@ function ResultsContent() {
             </div>
           </div>
 
-          {resultsError && (
-            <RetryErrorBanner message={resultsError} onRetry={() => void retrySearch()} />
+          {(resultsError || catalogError) && (
+            <RetryErrorBanner
+              message={resultsError || catalogError || 'Unable to load search results.'}
+              onRetry={() => void retrySearch()}
+            />
           )}
 
-          {isLoadingResults ? (
+          {isLoadingResults || isCatalogLoading ? (
             <ResultsGridSkeleton count={8} />
           ) : (
           <div
@@ -393,11 +440,14 @@ function ResultsContent() {
               filteredProducts.map((p) => {
                 const liked = wishlist.has(p.id);
                 const qty = cart[p.id] || 0;
+                const allOutOfStock = p._offers.length > 0 && p._offers.every((o) => !o.inStock);
                 return (
                   <article
                     key={p.id}
                     onClick={(e) => openProductModal(p.id, e.currentTarget)}
-                    className="liquid-glass liquid-glass-interactive rounded-[24px] p-4 flex flex-col justify-between cursor-pointer group min-w-0"
+                    className={`liquid-glass liquid-glass-interactive rounded-[24px] p-4 flex flex-col justify-between cursor-pointer group min-w-0 ${
+                      allOutOfStock ? 'opacity-80' : ''
+                    }`}
                   >
                     <div>
                       <div className="relative subtle-glass rounded-[18px] h-[176px] flex items-center justify-center overflow-hidden p-2">
@@ -429,7 +479,9 @@ function ResultsContent() {
                           </svg>
                         </button>
                         <span className="absolute bottom-3 left-3 liquid-glass rounded-full px-3 py-1 text-[11px] font-medium ink-primary">
-                          {p._offers.length} stores
+                          {allOutOfStock
+                            ? 'Out of stock'
+                            : `${p._offers.length} ${p._offers.length === 1 ? 'store' : 'stores'}`}
                         </span>
                       </div>
 
@@ -441,10 +493,16 @@ function ResultsContent() {
                           {p.variant}
                         </p>
                         <div className="mt-2.5 flex items-baseline gap-1.5 flex-wrap">
-                          <span className="text-[19px] font-bold ink-primary tracking-[-0.02em]">
+                          <span
+                            className={`text-[19px] font-bold tracking-[-0.02em] ${
+                              allOutOfStock ? 'ink-muted' : 'ink-primary'
+                            }`}
+                          >
                             {formatINR(p._minPrice)}
                           </span>
-                          <span className="text-[12px] ink-muted">– {formatINR(p._maxPrice)}</span>
+                          {p._maxPrice > p._minPrice && (
+                            <span className="text-[12px] ink-muted">– {formatINR(p._maxPrice)}</span>
+                          )}
                         </div>
                       </div>
                     </div>

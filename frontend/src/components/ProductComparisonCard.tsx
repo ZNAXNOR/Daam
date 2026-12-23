@@ -3,12 +3,17 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import {
+  buildProductFromDetail,
+  getOfferMeta,
+  getProductDetailFromApi,
   getProductPriceHistory,
+  retailersConfig,
+  type ApiProductDetailResponse,
   type Product,
   type StoreOffer,
   type TimeframePeriod,
 } from '@/lib/api';
-import { copyToClipboardSafe, formatINR } from '@/lib/format';
+import { copyToClipboardSafe, formatINR, getProductStorePrice } from '@/lib/format';
 import { useDaam } from '@/context/DaamContext';
 import { ProductArtwork } from './ProductArtwork';
 import { ProductOffersSkeleton, RetryErrorBanner } from './AsyncStates';
@@ -18,6 +23,7 @@ const TIMEFRAMES: readonly TimeframePeriod[] = ['1M', '3M', '6M', '1Y'];
 interface ProductComparisonCardProps {
   product: Product;
   offers: StoreOffer[];
+  initialDetail?: ApiProductDetailResponse | null;
   isLoadingOffers?: boolean;
   offersError?: string | null;
   onRetryOffers?: () => void;
@@ -33,6 +39,7 @@ interface ProductComparisonCardProps {
 export function ProductComparisonCard({
   product,
   offers,
+  initialDetail = null,
   isLoadingOffers = false,
   offersError = null,
   onRetryOffers,
@@ -46,22 +53,15 @@ export function ProductComparisonCard({
     updateCartQuantity,
     wishlist,
     toggleWishlist,
+    connectedSources,
     openExternalStoreSearch,
     showToast,
   } = useDaam();
 
-  // Keep in-stock offers sorted first by lowest price, out-of-stock muted at the bottom.
-  const sortedOffers = useMemo(
-    () =>
-      [...offers].sort((a, b) => {
-        if (a.inStock !== b.inStock) return a.inStock ? -1 : 1;
-        return a.price - b.price;
-      }),
-    [offers],
-  );
-
+  const [detail, setDetail] = useState<ApiProductDetailResponse | null>(initialDetail);
   const [activeStore, setActiveStore] = useState<string>('');
   const [timeframe, setTimeframe] = useState<TimeframePeriod>('1M');
+  const [hoveredIdx, setHoveredIdx] = useState<number | null>(null);
   const [shareOpen, setShareOpen] = useState<boolean>(false);
   const [copiedLink, setCopiedLink] = useState<boolean>(false);
 
@@ -69,13 +69,101 @@ export function ProductComparisonCard({
   const copiedTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   useEffect(() => {
+    setDetail(initialDetail);
+    setHoveredIdx(null);
+  }, [initialDetail, product.id]);
+
+  // Fetch live multi-store comparisons and 1M/3M/6M/1Y price history snapshots from SQLite API.
+  useEffect(() => {
+    const controller = new AbortController();
+    let active = true;
+    const targetId = product.canonicalId || product.id;
+
+    void getProductDetailFromApi(targetId, controller.signal)
+      .then((fresh) => {
+        if (!active || !fresh) return;
+        setDetail(fresh);
+      })
+      .catch(() => {
+        // Keep passed-in offers/product smoothly when offline or during rapid modal switches.
+      });
+
+    return () => {
+      active = false;
+      controller.abort();
+    };
+  }, [product.canonicalId, product.id]);
+
+  const effectiveProduct = useMemo(
+    () => (detail ? buildProductFromDetail(detail) : product),
+    [detail, product],
+  );
+
+  const effectiveOffers = useMemo(() => {
+    if (!detail) return offers;
+    const knownKeys = new Set(retailersConfig.map((r) => r.key));
+    const storeConfigs = [
+      ...retailersConfig,
+      ...Object.keys(effectiveProduct.storePriceMap)
+        .filter((k) => !knownKeys.has(k))
+        .map((k) => ({
+          key: k,
+          group: 'E-commerce' as const,
+          deliveryCharge: 0,
+          searchUrl: `https://www.google.com/search?q=${encodeURIComponent(k + ' ')}`,
+          defaultEta: '2 days',
+          defaultLastUpdated: 'Updated recently',
+          sqliteMarketplace: k,
+        })),
+    ];
+
+    const fromDetail = storeConfigs
+      .filter(
+        (store) =>
+          (connectedSources[store.key] !== false || !knownKeys.has(store.key)) &&
+          getProductStorePrice(effectiveProduct, store) !== null,
+      )
+      .map((store) => {
+        const price = getProductStorePrice(effectiveProduct, store) ?? 0;
+        const meta = getOfferMeta(effectiveProduct, store);
+        return {
+          ...store,
+          ...meta,
+          price,
+          formattedPrice: formatINR(price),
+        };
+      });
+
+    return fromDetail.length > 0 ? fromDetail : offers;
+  }, [connectedSources, detail, effectiveProduct, offers]);
+
+  // Keep in-stock offers sorted first by lowest price, out-of-stock muted at the bottom.
+  const sortedOffers = useMemo(
+    () =>
+      [...effectiveOffers].sort((a, b) => {
+        if (a.inStock !== b.inStock) return a.inStock ? -1 : 1;
+        return a.price - b.price;
+      }),
+    [effectiveOffers],
+  );
+
+  useEffect(() => {
     setActiveStore(sortedOffers[0]?.key || '');
     setTimeframe('1M');
+    setHoveredIdx(null);
     setShareOpen(false);
     setCopiedLink(false);
     // Reset active store, timeframe, and share popover when switching products.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [product.id]);
+
+  // Keep selected store valid when offers update after live fetch.
+  useEffect(() => {
+    if (!sortedOffers.length) return;
+    if (!activeStore || !sortedOffers.some((o) => o.key === activeStore)) {
+      setActiveStore(sortedOffers[0].key);
+    }
+  }, [activeStore, sortedOffers]);
 
   // Close custom share popover on outside click or Escape.
   useEffect(() => {
@@ -107,34 +195,61 @@ export function ProductComparisonCard({
   const allPrices = inStockPrices.length ? inStockPrices : sortedOffers.map((o) => o.price);
   const lowestPrice = allPrices.length ? formatINR(Math.min(...allPrices)) : '—';
   const highestPrice = allPrices.length ? formatINR(Math.max(...allPrices)) : '—';
-  const qty = cart[product.id] || 0;
-  const liked = wishlist.has(product.id);
+  const qty = cart[effectiveProduct.id] || cart[product.id] || 0;
+  const liked = wishlist.has(effectiveProduct.id) || wishlist.has(product.id);
   const inStockCount = sortedOffers.filter((o) => o.inStock).length;
+  const allOutOfStock = sortedOffers.length > 0 && inStockCount === 0;
   const unifiedLastUpdated = sortedOffers[0]?.lastUpdated;
 
   const chart = useMemo(() => {
+    const activeOffer = sortedOffers.find((o) => o.key === activeStore) ?? sortedOffers[0];
     const ptsData = getProductPriceHistory(
-      product,
-      activeStore,
+      effectiveProduct,
+      activeStore || activeOffer?.key || '',
       timeframe,
-      sortedOffers[0]?.price || 1000,
+      activeOffer?.price || 1000,
+      detail,
     );
     const vals = ptsData.map((p) => p.price);
     const min = Math.min(...vals);
     const max = Math.max(...vals);
-    const range = Math.max(1, max - min);
+    const range = max - min;
     const n = vals.length;
-    const pts = vals.map((v, i) => ({
+    const coords = ptsData.map((pt, i) => ({
       x: 8 + (i * 264) / Math.max(1, n - 1),
-      y: 78 - ((v - min) / range) * 52,
+      y: range === 0 ? 48 : 78 - ((pt.price - min) / range) * 52,
+      price: pt.price,
+      label: pt.label ?? (pt.timestamp ? new Date(pt.timestamp).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' }) : 'Latest'),
     }));
-    const line = pts
+    const line = coords
       .map((p, i) => `${i ? 'L' : 'M'}${p.x.toFixed(1)} ${p.y.toFixed(1)}`)
       .join(' ');
     const area = `${line} L272 84 L8 84 Z`;
-    const last = pts[n - 1] ?? { x: 272, y: 30 };
-    return { line, area, cx: last.x, cy: last.y };
-  }, [activeStore, product, sortedOffers, timeframe]);
+    const last = coords[n - 1] ?? { x: 272, y: 48, price: 0, label: 'Latest' };
+    return { line, area, coords, cx: last.x, cy: last.y };
+  }, [activeStore, detail, effectiveProduct, sortedOffers, timeframe]);
+
+  const activePoint =
+    hoveredIdx !== null && chart.coords[hoveredIdx]
+      ? chart.coords[hoveredIdx]
+      : chart.coords[chart.coords.length - 1] ?? null;
+
+  const handleChartPointerMove = (event: React.PointerEvent<SVGSVGElement>) => {
+    if (!chart.coords.length) return;
+    const rect = event.currentTarget.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const relX = ((event.clientX - rect.left) / rect.width) * 280;
+    let closest = 0;
+    let bestDist = Infinity;
+    for (let i = 0; i < chart.coords.length; i++) {
+      const dist = Math.abs(chart.coords[i].x - relX);
+      if (dist < bestDist) {
+        bestDist = dist;
+        closest = i;
+      }
+    }
+    setHoveredIdx(closest);
+  };
 
   const getShareUrl = () =>
     `${window.location.origin}/product/${encodeURIComponent(product.id)}`;
@@ -229,7 +344,7 @@ export function ProductComparisonCard({
       {/* Column 1: Product Artwork (real imageUrl with SVG fallback) */}
       <div className="flex items-center justify-center">
         <div className="w-full h-[184px] lg:h-[210px] rounded-[22px] subtle-glass flex items-center justify-center overflow-hidden p-3">
-          <ProductArtwork product={product} className="w-[144px] h-[144px] lg:w-[156px] lg:h-[156px]" />
+          <ProductArtwork product={effectiveProduct} className="w-[144px] h-[144px] lg:w-[156px] lg:h-[156px]" />
         </div>
       </div>
 
@@ -242,18 +357,20 @@ export function ProductComparisonCard({
               onClose ? 'pr-10' : ''
             }`}
           >
-            {product.name}
+            {effectiveProduct.name}
           </h2>
           <p
             id="modal-product-subtitle"
             className="text-[13.5px] ink-secondary font-normal mt-1"
           >
-            {product.subtitle || `${product.brand} · ${product.variant}`}
+            {effectiveProduct.subtitle || `${effectiveProduct.brand} · ${effectiveProduct.variant}`}
           </p>
 
           <div className="flex flex-wrap items-center gap-2 mt-3">
             <span className="inline-flex items-center subtle-glass rounded-full px-3.5 py-1 text-[12px] font-medium ink-primary">
-              Available across {inStockCount} {inStockCount === 1 ? 'store' : 'stores'}
+              {allOutOfStock
+                ? 'Currently out of stock'
+                : `Available across ${inStockCount} ${inStockCount === 1 ? 'store' : 'stores'}`}
             </span>
           </div>
 
@@ -296,7 +413,10 @@ export function ProductComparisonCard({
                 <button
                   key={period}
                   type="button"
-                  onClick={() => setTimeframe(period)}
+                  onClick={() => {
+                    setTimeframe(period);
+                    setHoveredIdx(null);
+                  }}
                   className={`modal-tf-btn px-2.5 py-1 rounded-full cursor-pointer ${
                     timeframe === period ? 'btn-dark-pill' : ''
                   }`}
@@ -306,42 +426,67 @@ export function ProductComparisonCard({
               ))}
             </div>
           </div>
-          <svg
-            className="w-full h-[96px] overflow-visible"
-            viewBox="0 0 280 96"
-            role="img"
-            aria-label="Price history chart"
-          >
-            <g stroke="var(--chart-grid)" strokeDasharray="3 4">
-              <line x1="8" y1="16" x2="272" y2="16" />
-              <line x1="8" y1="48" x2="272" y2="48" />
-              <line x1="8" y1="80" x2="272" y2="80" />
-            </g>
-            <path
-              id="demo-history-area"
-              d={chart.area}
-              fill="var(--ink-primary)"
-              fillOpacity="0.07"
-            />
-            <path
-              id="demo-history-line"
-              d={chart.line}
-              fill="none"
-              stroke="var(--chart-stroke)"
-              strokeWidth="2.2"
-              strokeLinecap="round"
-              strokeLinejoin="round"
-            />
-            <circle
-              id="demo-history-dot"
-              cx={chart.cx}
-              cy={chart.cy}
-              r="4"
-              fill="var(--chart-stroke)"
-              stroke="var(--bg-canvas)"
-              strokeWidth="2"
-            />
-          </svg>
+          <div className="relative">
+            {hoveredIdx !== null && activePoint && (
+              <div
+                className="pointer-events-none absolute -top-1 z-10 -translate-x-1/2 rounded-full liquid-glass-strong px-2.5 py-0.5 text-[10.5px] font-semibold ink-primary whitespace-nowrap"
+                style={{
+                  left: `${Math.min(82, Math.max(18, (activePoint.x / 280) * 100))}%`,
+                }}
+              >
+                {activePoint.label} · {formatINR(activePoint.price)}
+              </div>
+            )}
+            <svg
+              className="w-full h-[96px] overflow-visible touch-none cursor-crosshair"
+              viewBox="0 0 280 96"
+              role="img"
+              aria-label="Price history chart"
+              onPointerMove={handleChartPointerMove}
+              onPointerLeave={() => setHoveredIdx(null)}
+            >
+              <g stroke="var(--chart-grid)" strokeDasharray="3 4">
+                <line x1="8" y1="16" x2="272" y2="16" />
+                <line x1="8" y1="48" x2="272" y2="48" />
+                <line x1="8" y1="80" x2="272" y2="80" />
+              </g>
+              <path
+                id="demo-history-area"
+                d={chart.area}
+                fill="var(--ink-primary)"
+                fillOpacity="0.07"
+              />
+              <path
+                id="demo-history-line"
+                d={chart.line}
+                fill="none"
+                stroke="var(--chart-stroke)"
+                strokeWidth="2.2"
+                strokeLinecap="round"
+                strokeLinejoin="round"
+              />
+              {hoveredIdx !== null && activePoint && (
+                <line
+                  x1={activePoint.x}
+                  y1="10"
+                  x2={activePoint.x}
+                  y2="84"
+                  stroke="var(--ink-muted)"
+                  strokeDasharray="3 3"
+                  strokeWidth="1"
+                />
+              )}
+              <circle
+                id="demo-history-dot"
+                cx={activePoint?.x ?? chart.cx}
+                cy={activePoint?.y ?? chart.cy}
+                r="4"
+                fill="var(--chart-stroke)"
+                stroke="var(--bg-canvas)"
+                strokeWidth="2"
+              />
+            </svg>
+          </div>
         </div>
       </div>
 
@@ -406,7 +551,8 @@ export function ProductComparisonCard({
                             if (outOfStock) return;
                             openExternalStoreSearch(
                               offer.key,
-                              `${product.name} ${product.variant}`,
+                              `${effectiveProduct.name} ${effectiveProduct.variant}`,
+                              offer.productUrl,
                             );
                           }}
                           className={`btn-light-pill h-[28px] px-2.5 text-[11px] font-medium ${

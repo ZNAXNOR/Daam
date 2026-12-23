@@ -43,6 +43,7 @@ function CartContent() {
 
   const {
     previousRoute,
+    catalogProducts,
     cartStats,
     updateCartQuantity,
     setCartQuantity,
@@ -52,6 +53,11 @@ function CartContent() {
     openExternalStoreSearch,
     showToast,
   } = useDaam();
+
+  const allCatalog = useMemo(
+    () => (catalogProducts.length ? catalogProducts : [...productsData]),
+    [catalogProducts],
+  );
 
   const backLabel = previousRoute === '/results' ? 'Back to Search Results' : 'Back to Home';
   const [isRefreshingCompare, setIsRefreshingCompare] = useState(false);
@@ -87,7 +93,7 @@ function CartContent() {
         let outOfStockCount = 0;
         const items: StoreBreakdownItem[] = [];
         for (const [id, qty] of cartStats.entries) {
-          const prod = productsData.find((p) => p.id === id);
+          const prod = allCatalog.find((p) => p.id === id);
           if (!prod) continue;
           const price = getProductStorePrice(prod, store);
           if (price === null) {
@@ -123,7 +129,7 @@ function CartContent() {
         };
       })
       .filter((b): b is StoreBreakdown => b !== null);
-  }, [cartStats, connectedSources]);
+  }, [allCatalog, cartStats, connectedSources]);
 
   const lowestTotal = useMemo(() => {
     if (!breakdowns.length) return Infinity;
@@ -487,7 +493,7 @@ function CartContent() {
             <div className="grid grid-cols-1 lg:grid-cols-12 gap-7 items-start">
               <div className="lg:col-span-8 space-y-3.5">
                 {cartStats.entries.map(([id, qty]) => {
-                  const prod = productsData.find((p) => p.id === id);
+                  const prod = allCatalog.find((p) => p.id === id);
                   if (!prod) return null;
                   const storeCount = Object.keys(prod.storePriceMap).length;
                   return (

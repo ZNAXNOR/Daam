@@ -2,9 +2,11 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import {
+  buildProductFromDetail,
   getOfferMeta,
-  getProductById,
+  getProductDetailFromApi,
   retailersConfig,
+  type ApiProductDetailResponse,
   type Product,
   type StoreOffer,
 } from '@/lib/api';
@@ -14,10 +16,27 @@ import { ProductComparisonCard } from './ProductComparisonCard';
 
 interface StandaloneProductViewProps {
   initialProduct: Product;
+  initialDetail?: ApiProductDetailResponse | null;
 }
 
 function buildAllOffers(product: Product): StoreOffer[] {
-  return retailersConfig
+  const knownKeys = new Set(retailersConfig.map((r) => r.key));
+  const storeConfigs = [
+    ...retailersConfig,
+    ...Object.keys(product.storePriceMap)
+      .filter((k) => !knownKeys.has(k))
+      .map((k) => ({
+        key: k,
+        group: 'E-commerce' as const,
+        deliveryCharge: 0,
+        searchUrl: `https://www.google.com/search?q=${encodeURIComponent(k + ' ')}`,
+        defaultEta: '2 days',
+        defaultLastUpdated: 'Updated recently',
+        sqliteMarketplace: k,
+      })),
+  ];
+
+  return storeConfigs
     .filter((store) => getProductStorePrice(product, store) !== null)
     .map((store) => {
       const price = getProductStorePrice(product, store) ?? 0;
@@ -31,9 +50,13 @@ function buildAllOffers(product: Product): StoreOffer[] {
     });
 }
 
-export function StandaloneProductView({ initialProduct }: StandaloneProductViewProps) {
+export function StandaloneProductView({
+  initialProduct,
+  initialDetail = null,
+}: StandaloneProductViewProps) {
   const { connectedSources } = useDaam();
   const [product, setProduct] = useState<Product>(initialProduct);
+  const [detail, setDetail] = useState<ApiProductDetailResponse | null>(initialDetail);
   const [isLoadingOffers, setIsLoadingOffers] = useState(false);
   const [offersError, setOffersError] = useState<string | null>(null);
 
@@ -41,26 +64,30 @@ export function StandaloneProductView({ initialProduct }: StandaloneProductViewP
     setIsLoadingOffers(true);
     setOffersError(null);
     try {
-      const fresh = await getProductById(initialProduct.id);
-      if (!fresh) {
+      const freshDetail = await getProductDetailFromApi(
+        initialProduct.canonicalId || initialProduct.id,
+      );
+      if (!freshDetail) {
         setOffersError('Could not load latest store offers.');
       } else {
-        setProduct(fresh);
+        setDetail(freshDetail);
+        setProduct(buildProductFromDetail(freshDetail));
       }
     } catch {
       setOffersError('Unable to refresh store offers right now.');
     } finally {
       setIsLoadingOffers(false);
     }
-  }, [initialProduct.id]);
+  }, [initialProduct.canonicalId, initialProduct.id]);
 
   useEffect(() => {
     setProduct(initialProduct);
-  }, [initialProduct]);
+    setDetail(initialDetail);
+  }, [initialDetail, initialProduct]);
 
-  const offers = buildAllOffers(product).filter(
-    (offer) => connectedSources[offer.key] !== false,
-  );
+  const allOffers = buildAllOffers(product);
+  const filteredOffers = allOffers.filter((offer) => connectedSources[offer.key] !== false);
+  const offers = filteredOffers.length > 0 ? filteredOffers : allOffers;
 
   return (
     <main className="flex-1 w-full min-h-screen flex items-center justify-center p-4 sm:p-6">
@@ -68,6 +95,7 @@ export function StandaloneProductView({ initialProduct }: StandaloneProductViewP
         <ProductComparisonCard
           product={product}
           offers={offers}
+          initialDetail={detail}
           isLoadingOffers={isLoadingOffers}
           offersError={offersError}
           onRetryOffers={() => void loadOffers()}
@@ -77,4 +105,3 @@ export function StandaloneProductView({ initialProduct }: StandaloneProductViewP
     </main>
   );
 }
-

@@ -1,517 +1,568 @@
 import {
-	AlertTriangle,
-	CheckCircle2,
-	ExternalLink,
-	Flag,
-	Globe,
-	HelpCircle,
-	Lightbulb,
-	RefreshCw,
-	Search,
-	ShieldBan,
-	createElement,
-	type IconNode,
-} from "lucide";
-import type { StatsResponse } from "@daam/contracts";
-import van from "vanjs-core";
-import type { PageDiagnostic, PageDiagnosticState } from "../../src/diagnostics";
-import { isPageDiagnostic } from "../../src/diagnostics";
+	createDaamMonogramSvg,
+	DAAM_APP_URL,
+	DAAM_ENABLED_STORES_STORAGE_KEY,
+	DAAM_POPUP_CATEGORY_STORAGE_KEY,
+	DAAM_THEME_STORAGE_KEY,
+	DEFAULT_ENABLED_STORE_IDS,
+	detectActiveStoreFromUrl,
+	isStoreCategoryId,
+	normalizeEnabledStores,
+	normalizeTheme,
+	STORE_CATEGORIES,
+	type DaamTheme,
+	type StoreCategoryDefinition,
+	type StoreCategoryId,
+	type StoreDefinition,
+	type StoreId,
+} from "../../src/config/stores";
+import { el } from "../../src/ui/primitives/dom";
 import "./style.css";
 
-interface SyncStatus {
-	stage: "idle" | "pushing" | "pushed" | "error";
-	message?: string;
-	updatedAt: number;
+interface PopupState {
+	theme: DaamTheme;
+	activeCategoryId: StoreCategoryId;
+	enabledStoreIds: Set<StoreId>;
+	activeStoreLabel: string | null;
+	launching: boolean;
 }
 
-interface PopupModel {
-	diagnostic: PageDiagnostic | null;
-	syncStatus?: SyncStatus;
-	error?: string;
-}
-
-const USER_CONTRIBUTIONS_KEY = "daam_user_contributions";
-const SELECTORS_CACHE_KEY = "daam_selectors_cache";
-const EXCLUSIONS_CACHE_KEY = "daam_exclusions_cache";
 const SELECTOR_DEBUG_KEY = "daam_selector_debug_enabled";
-
-interface ReportAction {
-	label: string;
-	icon: IconNode;
-	hidden: boolean;
-	disabled: boolean;
-	url?: string;
-}
+const USER_CONTRIBUTIONS_KEY = "daam_user_contributions";
 
 const app = document.querySelector<HTMLDivElement>("#app");
 if (!app) {
 	throw new Error("Popup root not found.");
 }
 
-const model = van.state<PopupModel>({ diagnostic: null });
-const loading = van.state(true);
-const selectorDebugEnabled = van.state(false);
-const localContributions = van.state(0);
-const globalStats = van.state<StatsResponse | null>(null);
-const { main, header, div, span, button, footer, section, label, input } = van.tags;
-
-function icon(node: IconNode, className = ""): SVGElement {
-	const svg = createElement(node, {
-		width: 16,
-		height: 16,
-		stroke: "currentColor",
-		"stroke-width": 2,
-	});
+function createSearchIconSvg(): SVGSVGElement {
+	const ns = "http://www.w3.org/2000/svg";
+	const svg = document.createElementNS(ns, "svg");
+	svg.setAttribute("viewBox", "0 0 24 24");
+	svg.setAttribute("fill", "none");
+	svg.setAttribute("stroke", "currentColor");
+	svg.setAttribute("stroke-width", "2.2");
+	svg.setAttribute("stroke-linecap", "round");
+	svg.setAttribute("stroke-linejoin", "round");
 	svg.setAttribute("aria-hidden", "true");
-	if (className) {
-		svg.setAttribute("class", className);
-	}
+	const circle = document.createElementNS(ns, "circle");
+	circle.setAttribute("cx", "11");
+	circle.setAttribute("cy", "11");
+	circle.setAttribute("r", "7");
+	const path = document.createElementNS(ns, "path");
+	path.setAttribute("d", "m20 20-3.5-3.5");
+	svg.append(circle, path);
 	return svg;
 }
 
-function stateIcon(state: PageDiagnosticState | null): IconNode {
-	switch (state) {
-		case "excluded":
-			return ShieldBan;
-		case "other_domain":
-			return Globe;
-		case "search":
-			return Search;
-		case "product_ok":
-			return CheckCircle2;
-		case "product_failed":
-			return AlertTriangle;
-		default:
-			return HelpCircle;
-	}
+function createCheckIconSvg(): SVGSVGElement {
+	const ns = "http://www.w3.org/2000/svg";
+	const svg = document.createElementNS(ns, "svg");
+	svg.setAttribute("class", "daam-chip-check");
+	svg.setAttribute("viewBox", "0 0 16 16");
+	svg.setAttribute("fill", "none");
+	svg.setAttribute("stroke", "currentColor");
+	svg.setAttribute("stroke-width", "2.2");
+	svg.setAttribute("stroke-linecap", "round");
+	svg.setAttribute("stroke-linejoin", "round");
+	svg.setAttribute("aria-hidden", "true");
+	const path = document.createElementNS(ns, "path");
+	path.setAttribute("d", "M3.5 8.5 6.5 11.5 12.5 5");
+	svg.append(path);
+	return svg;
 }
 
-function stateLabel(diagnostic: PageDiagnostic | null): string {
-	if (!diagnostic) {
-		return "Checking active page";
-	}
-	switch (diagnostic.state) {
-		case "excluded":
-			return "Excluded page";
-		case "other_domain":
-			return "Site not supported";
-		case "search":
-			return "Listing / search results";
-		case "product_ok":
-			return "Product detected";
-		case "product_failed":
-			return "Price extraction failed";
-		default:
-			return "Page not confirmed";
-	}
-}
+const state: PopupState = {
+	theme: "light",
+	activeCategoryId: "ecommerce",
+	enabledStoreIds: new Set<StoreId>(DEFAULT_ENABLED_STORE_IDS),
+	activeStoreLabel: null,
+	launching: false,
+};
 
-function makeManualIssueUrl(diagnostic: PageDiagnostic): string {
-	const page = (() => {
-		try {
-			const url = new URL(diagnostic.url);
-			return `${url.origin}${url.pathname}`;
-		} catch {
-			return diagnostic.url;
-		}
-	})();
-	const issue = new URL("https://github.com/ZNAXNOR/Daam/issues/new");
-	let title: string;
-	let body: string;
-	let label: string | null = null;
-	if (diagnostic.state === "other_domain") {
-		title = `Site inclusion request: ${diagnostic.hostname}`;
-		body = `Please consider supporting ${diagnostic.hostname}.\n\nPage: ${page}`;
-		label = "site-inclusion";
-	} else if (diagnostic.state === "unsure") {
-		title = `Confirm product page: ${diagnostic.hostname}`;
-		body = `Please confirm whether this URL is a product page.\n\nPage: ${page}`;
-	} else {
-		title =
-			`Extractor issue: ${diagnostic.platform ?? "store"} ${diagnostic.asin ?? ""}`.trim();
-		body = `Please investigate the product price or missing coupon data.\n\nPage: ${page}\nProduct ID: ${diagnostic.asin ?? "unknown"}`;
-	}
-	issue.searchParams.set("title", title);
-	issue.searchParams.set("body", body);
-	if (label) {
-		issue.searchParams.set("labels", label);
-	}
-	return issue.toString();
-}
-
-const reportAction = van.derive((): ReportAction => {
-	const diagnostic = model.val.diagnostic;
-	if (!diagnostic) {
-		return { label: "Report", icon: Flag, hidden: false, disabled: true };
-	}
-	if (diagnostic.state === "excluded") {
-		return { label: "Report", icon: Flag, hidden: true, disabled: true };
-	}
-	if (diagnostic.state === "search") {
-		return { label: "Report", icon: Flag, hidden: true, disabled: true };
-	}
-	if (diagnostic.state === "other_domain") {
-		return {
-			label: "Request Site Inclusion",
-			icon: Globe,
-			hidden: false,
-			disabled: false,
-			url: makeManualIssueUrl(diagnostic),
-		};
-	}
-	if (diagnostic.state === "product_failed") {
-		if (
-			(diagnostic.issue?.status === "created" || diagnostic.issue?.status === "existing") &&
-			diagnostic.issue.issueUrl
-		) {
-			return {
-				label: "View Issue",
-				icon: ExternalLink,
-				hidden: false,
-				disabled: false,
-				url: diagnostic.issue.issueUrl,
-			};
-		}
-		return {
-			label: "Create Issue",
-			icon: Flag,
-			hidden: false,
-			disabled: false,
-			url: makeManualIssueUrl(diagnostic),
-		};
-	}
-	return {
-		label: diagnostic.state === "unsure" ? "Create Issue" : "Report",
-		icon: Flag,
-		hidden: false,
-		disabled: false,
-		url: makeManualIssueUrl(diagnostic),
-	};
-});
-
-const footerMessage = van.derive(() => {
-	const diagnostic = model.val.diagnostic;
-	const syncStatus = model.val.syncStatus;
-	if (model.val.error) {
-		return model.val.error;
-	}
-	if (diagnostic?.state === "excluded") {
-		return "Excluded page (Cart / Account)";
-	}
-	if (diagnostic?.issue?.status === "created") {
-		return `Issue #${diagnostic.issue.issueNumber} filed`;
-	}
-	if (diagnostic?.issue?.status === "existing") {
-		return "Already reported";
-	}
-	if (diagnostic?.issue?.status === "failed") {
-		return "Auto-report unavailable · Use Create Issue";
-	}
-	if (syncStatus?.stage === "pushing") {
-		return "Pushing data...";
-	}
-	if (
-		syncStatus?.stage === "pushed" &&
-		syncStatus.updatedAt &&
-		Date.now() - syncStatus.updatedAt < 15_000
-	) {
-		return syncStatus.message ?? "Thanks for your contribution";
-	}
-	if (syncStatus?.stage === "error") {
-		return syncStatus.message ?? "Sync error";
-	}
-	switch (diagnostic?.state) {
-		case "other_domain":
-			return `${diagnostic.hostname} is not supported`;
-		case "product_ok":
-			return "Ready to check this product";
-		case "product_failed":
-			return diagnostic.failureReason ?? "Price extraction failed";
-		case "search":
-			return "Listing page — batch tracking active";
-		case "unsure":
-			return "Product presence could not be confirmed";
-		default:
-			return "Ready";
-	}
-});
-
-const footerIcon = van.derive(() => {
-	const diagnostic = model.val.diagnostic;
-	const syncStatus = model.val.syncStatus;
-	if (diagnostic?.state === "excluded") {
-		return ShieldBan;
-	}
-	if (diagnostic?.issue?.status === "created" || syncStatus?.stage === "pushed") {
-		return CheckCircle2;
-	}
-	if (
-		diagnostic?.issue?.status === "failed" ||
-		syncStatus?.stage === "error" ||
-		model.val.error
-	) {
-		return AlertTriangle;
-	}
-	if (syncStatus?.stage === "pushing") {
-		return RefreshCw;
-	}
-	return stateIcon(diagnostic?.state ?? null);
-});
-
-const statusClass = van.derive(() => {
-	if (loading.val || model.val.syncStatus?.stage === "pushing") {
-		return "status-line is-busy";
-	}
-	if (
-		model.val.error ||
-		model.val.diagnostic?.issue?.status === "failed" ||
-		model.val.syncStatus?.stage === "error" ||
-		model.val.diagnostic?.state === "product_failed"
-	) {
-		return "status-line is-warning";
-	}
-	if (model.val.diagnostic?.state === "product_ok" || model.val.diagnostic?.state === "search") {
-		return "status-line is-success";
-	}
-	return "status-line";
-});
-
-const fetchDisabled = van.derive(() => {
-	const state = model.val.diagnostic?.state;
-	return loading.val || !state || state === "excluded" || state === "other_domain";
-});
-
-const reportClass = van.derive(() =>
-	reportAction.val.hidden
-		? "action-button report-button is-hidden"
-		: "action-button report-button",
+const activePillText = el("span", { textContent: "Ready" });
+const activePill = el(
+	"span",
+	{ className: "daam-active-pill", "data-active": "false", title: "Active store tab" },
+	el("span", { className: "daam-active-dot", "aria-hidden": "true" }),
+	activePillText,
 );
 
-const contributionLabel = van.derive(() => {
-	const localCount = localContributions.val.toLocaleString();
-	const stats = globalStats.val;
-	return `${localCount} by you${stats ? ` · ${stats.totalProducts.toLocaleString()} total` : ""}`;
+const brandLink = el(
+	"a",
+	{
+		className: "daam-brand",
+		href: DAAM_APP_URL,
+		target: "_blank",
+		rel: "noopener noreferrer",
+		"aria-label": "Daam",
+	},
+	createDaamMonogramSvg("daam-monogram"),
+	el("span", { className: "daam-wordmark", textContent: "Daam" }),
+);
+
+const searchInput = el("input", {
+	id: "daam-search-input",
+	className: "daam-search-input",
+	type: "search",
+	placeholder: "Search across 2 stores...",
+	"aria-label": "Search query across selected stores",
 });
 
-function isStatsResponse(value: unknown): value is StatsResponse {
-	if (
-		typeof value !== "object" ||
-		value === null ||
-		!("totalProducts" in value) ||
-		!("totalSnapshots" in value)
-	) {
-		return false;
-	}
-	return (
-		typeof value.totalProducts === "number" &&
-		Number.isSafeInteger(value.totalProducts) &&
-		value.totalProducts >= 0 &&
-		typeof value.totalSnapshots === "number" &&
-		Number.isSafeInteger(value.totalSnapshots) &&
-		value.totalSnapshots >= 0
+const searchSubmit = el(
+	"button",
+	{
+		type: "submit",
+		className: "btn-dark-pill",
+		id: "daam-search-submit",
+		"aria-label": "Search selected stores",
+	},
+	createSearchIconSvg(),
+);
+
+const searchShell = el(
+	"div",
+	{ className: "daam-search-shell", id: "daam-search-shell" },
+	searchInput,
+	searchSubmit,
+);
+
+const searchForm = el(
+	"form",
+	{ className: "daam-search-form", id: "daam-search-form", autocomplete: "off" },
+	searchShell,
+);
+
+const tabsContainer = el("div", {
+	className: "daam-tabs",
+	role: "tablist",
+	"aria-label": "Store categories",
+	id: "daam-category-tabs",
+});
+
+const countLabel = el("span", {
+	className: "daam-count-label",
+	id: "daam-count-label",
+	textContent: "2 of 2 selected",
+});
+
+const toggleAllBtn = el("button", {
+	type: "button",
+	className: "daam-text-btn",
+	id: "daam-toggle-all",
+	textContent: "Clear all",
+});
+
+const chipsGrid = el("div", {
+	className: "daam-chips-grid",
+	id: "daam-chips-grid",
+});
+
+// Quiet no-op button in consumer popup (no redirect).
+const reportButton = el("button", {
+	type: "button",
+	className: "daam-footer-link",
+	id: "daam-report-link",
+	textContent: "Report issue",
+});
+
+const openAppLink = el("a", {
+	className: "btn-light-pill",
+	id: "daam-open-app-link",
+	href: DAAM_APP_URL,
+	target: "_blank",
+	rel: "noopener noreferrer",
+	textContent: "Open Daam ↗",
+});
+
+const popupMain = el(
+	"main",
+	{ className: "daam-popup", "aria-label": "Daam Search Hub" },
+	el("header", { className: "daam-header" }, brandLink, activePill),
+	searchForm,
+	tabsContainer,
+	el(
+		"section",
+		{ className: "daam-stores-section", "aria-label": "Store selection" },
+		el("div", { className: "daam-stores-meta" }, countLabel, toggleAllBtn),
+		chipsGrid,
+	),
+	el("footer", { className: "daam-footer" }, reportButton, openAppLink),
+);
+
+let devSyncLabel: HTMLSpanElement | null = null;
+let devContribLabel: HTMLSpanElement | null = null;
+let devDebugCheckbox: HTMLInputElement | null = null;
+
+if (import.meta.env.DEV) {
+	devSyncLabel = el("span", { textContent: "Idle" });
+	devContribLabel = el("span", { textContent: "0 by you" });
+	devDebugCheckbox = el("input", { type: "checkbox" });
+	devDebugCheckbox.addEventListener("change", () => {
+		if (devDebugCheckbox) {
+			void browser.storage.local.set({ [SELECTOR_DEBUG_KEY]: devDebugCheckbox.checked });
+		}
+	});
+	const fetchBtn = el("button", {
+		type: "button",
+		className: "daam-dev-btn",
+		textContent: "Fetch Page",
+	});
+	fetchBtn.addEventListener("click", () => {
+		if (devSyncLabel) {
+			devSyncLabel.textContent = "Fetching...";
+		}
+		void browser.runtime
+			.sendMessage({ type: "TRIGGER_MANUAL_FETCH" })
+			.then(() => {
+				if (devSyncLabel) {
+					devSyncLabel.textContent = "Fetch requested";
+				}
+			})
+			.catch(() => {
+				if (devSyncLabel) {
+					devSyncLabel.textContent = "Fetch failed";
+				}
+			});
+	});
+	popupMain.append(
+		el(
+			"details",
+			{ className: "daam-dev-panel" },
+			el("summary", { className: "daam-dev-summary", textContent: "Dev tools" }),
+			el(
+				"div",
+				{ className: "daam-dev-body" },
+				el("div", { className: "daam-dev-row" }, fetchBtn, devContribLabel),
+				el(
+					"div",
+					{ className: "daam-dev-row" },
+					el(
+						"label",
+						{ className: "daam-dev-toggle" },
+						devDebugCheckbox,
+						el("span", { textContent: "Show selector outlines" }),
+					),
+					devSyncLabel,
+				),
+			),
+		),
 	);
 }
 
-async function openUrl(url: string): Promise<void> {
-	try {
-		await browser.tabs.create({ url });
-	} catch {
-		model.val = { ...model.val, error: "Could not open the requested page" };
+app.replaceChildren(popupMain);
+
+function getActiveCategory(): StoreCategoryDefinition {
+	return (
+		STORE_CATEGORIES.find((cat) => cat.id === state.activeCategoryId) ??
+		STORE_CATEGORIES[0]!
+	);
+}
+
+function getSelectedStoresInCategory(): StoreDefinition[] {
+	const category = getActiveCategory();
+	return category.stores.filter((store) => state.enabledStoreIds.has(store.id));
+}
+
+function applyTheme(nextTheme: DaamTheme): void {
+	state.theme = nextTheme;
+	document.documentElement.setAttribute("data-theme", nextTheme);
+}
+
+function applyActiveStoreIndicator(label: string | null): void {
+	state.activeStoreLabel = label;
+	if (label) {
+		activePill.setAttribute("data-active", "true");
+		activePillText.textContent = `Active on ${label}`;
+	} else {
+		activePill.setAttribute("data-active", "false");
+		activePillText.textContent = "Ready";
 	}
 }
 
-async function inspectActiveTab(
-	manualFetch = false,
-	clearRemoteConfigCache = false,
-): Promise<void> {
-	loading.val = true;
-	model.val = { ...model.val, error: undefined };
-	try {
-		if (clearRemoteConfigCache) {
-			await browser.storage.local.remove([SELECTORS_CACHE_KEY, EXCLUSIONS_CACHE_KEY]);
-		}
-		const result: unknown = await browser.runtime.sendMessage({
-			type: manualFetch ? "TRIGGER_MANUAL_FETCH" : "INSPECT_ACTIVE_TAB",
+function shakeSearchShell(): void {
+	searchShell.classList.remove("is-shaking");
+	void searchShell.offsetWidth;
+	searchShell.classList.add("is-shaking");
+	searchInput.focus();
+}
+
+function persistEnabledStores(): void {
+	void browser.storage.local.set({
+		[DAAM_ENABLED_STORES_STORAGE_KEY]: Array.from(state.enabledStoreIds),
+	});
+}
+
+function renderTabs(): void {
+	tabsContainer.replaceChildren();
+	for (const category of STORE_CATEGORIES) {
+		const btn = el("button", {
+			type: "button",
+			className: "daam-tab",
+			role: "tab",
+			"aria-selected": String(category.id === state.activeCategoryId),
+			textContent: category.label,
 		});
-		if (!isPageDiagnostic(result)) {
-			throw new Error("The active page could not be classified.");
-		}
-		model.val = { ...model.val, diagnostic: result };
-	} catch {
-		model.val = { ...model.val, error: "Unable to inspect this page" };
-	} finally {
-		loading.val = false;
+		btn.addEventListener("click", () => {
+			if (state.activeCategoryId === category.id) {
+				return;
+			}
+			state.activeCategoryId = category.id;
+			void browser.storage.local.set({
+				[DAAM_POPUP_CATEGORY_STORAGE_KEY]: category.id,
+			});
+			renderTabs();
+			renderStores();
+		});
+		tabsContainer.append(btn);
 	}
 }
 
-const fetchButton = button(
-	{
-		class: "action-button fetch-button",
-		disabled: fetchDisabled,
-		onclick: (event: MouseEvent) => void inspectActiveTab(true, event.shiftKey),
-	},
-	() => icon(RefreshCw, loading.val ? "spin" : ""),
-	"Fetch Page",
-);
+function updateSummary(): void {
+	const category = getActiveCategory();
+	const total = category.stores.length;
+	const selectedCount = getSelectedStoresInCategory().length;
+	const storeWord = selectedCount === 1 ? "store" : "stores";
 
-const reportButton = button(
-	{
-		class: reportClass,
-		disabled: van.derive(() => reportAction.val.disabled),
-		onclick: () => {
-			const action = reportAction.val;
-			if (action.url) {
-				void openUrl(action.url);
+	countLabel.textContent = `${selectedCount} of ${total} selected`;
+	toggleAllBtn.textContent = selectedCount === total ? "Clear all" : "Select all";
+	searchInput.placeholder =
+		selectedCount > 0
+			? `Search across ${selectedCount} ${storeWord}...`
+			: "Select at least 1 store...";
+}
+
+function renderStores(): void {
+	const category = getActiveCategory();
+	chipsGrid.replaceChildren();
+
+	for (const store of category.stores) {
+		const isPressed = state.enabledStoreIds.has(store.id);
+		const chip = el(
+			"button",
+			{
+				type: "button",
+				className: "daam-chip",
+				"data-store-id": store.id,
+				"aria-pressed": String(isPressed),
+			},
+			createCheckIconSvg(),
+			el("span", { textContent: store.name }),
+		);
+		chip.addEventListener("click", () => {
+			const nextSelected = !state.enabledStoreIds.has(store.id);
+			if (nextSelected) {
+				state.enabledStoreIds.add(store.id);
+			} else {
+				state.enabledStoreIds.delete(store.id);
 			}
-		},
-	},
-	() => icon(reportAction.val.icon),
-	span({ class: "action-label" }, () => reportAction.val.label),
-);
+			chip.setAttribute("aria-pressed", String(nextSelected));
+			persistEnabledStores();
+			updateSummary();
+		});
+		chipsGrid.append(chip);
+	}
 
-const featureButton = button(
-	{
-		class: "action-button feature-button",
-		onclick: () =>
-			void openUrl(
-				"https://github.com/ZNAXNOR/Daam/issues/new?labels=enhancement&title=Feature+Request%3A+",
-			),
-	},
-	icon(Lightbulb),
-	span({ class: "action-label" }, "Request Feature"),
-);
+	updateSummary();
+}
 
-const selectorDebugControl = import.meta.env.DEV
-	? label(
-			{ class: "selector-debug-control" },
-			input({
-				type: "checkbox",
-				checked: selectorDebugEnabled,
-				onchange: (event: Event) => {
-					const checked = (event.currentTarget as HTMLInputElement).checked;
-					selectorDebugEnabled.val = checked;
-					void browser.storage.local.set({ [SELECTOR_DEBUG_KEY]: checked });
-				},
-			}),
-			span("Show selector outlines"),
-		)
-	: null;
+function sendMessageWithTimeout<T>(message: unknown, timeoutMs: number): Promise<T | null> {
+	return new Promise((resolve) => {
+		let settled = false;
+		const finish = (value: T | null): void => {
+			if (!settled) {
+				settled = true;
+				window.clearTimeout(timer);
+				resolve(value);
+			}
+		};
+		const timer = window.setTimeout(() => finish(null), timeoutMs);
+		try {
+			browser.runtime
+				.sendMessage(message)
+				.then((response) => finish((response as T) ?? null))
+				.catch(() => finish(null));
+		} catch {
+			finish(null);
+		}
+	});
+}
 
-van.add(
-	app,
-	main(
-		{ class: import.meta.env.DEV ? "popup is-dev" : "popup" },
-		header({ class: "wordmark" }, "Daam"),
-		div(
-			{ class: statusClass },
-			() => icon(stateIcon(model.val.diagnostic?.state ?? null)),
-			span(() => stateLabel(model.val.diagnostic)),
-		),
-		section(
-			{ class: "actions" },
-			fetchButton,
-			div({ class: "secondary-actions" }, reportButton, featureButton),
-		),
-		div(
-			{ class: "contribution-counter", title: contributionLabel },
-			() => contributionLabel.val,
-		),
-		selectorDebugControl,
-		footer(
-			{ class: "sync-footer", "aria-live": "polite", title: footerMessage },
-			() => icon(footerIcon.val, model.val.syncStatus?.stage === "pushing" ? "spin" : ""),
-			span(() => footerMessage.val),
-		),
-	),
-);
+async function launchTabsDirectly(query: string, urls: string[]): Promise<void> {
+	const tabIds: number[] = [];
+	for (let index = 0; index < urls.length; index += 1) {
+		if (index > 0) {
+			await new Promise((resolve) => setTimeout(resolve, 300));
+		}
+		const url = urls[index];
+		if (!url) {
+			continue;
+		}
+		try {
+			const tab = await browser.tabs.create({ url, active: false });
+			if (typeof tab.id === "number") {
+				tabIds.push(tab.id);
+			}
+		} catch {
+			// Continue opening remaining tabs.
+		}
+	}
+	if (tabIds.length > 0 && typeof browser.tabs.group === "function") {
+		try {
+			const groupId = await browser.tabs.group({
+				tabIds: tabIds as [number, ...number[]],
+			});
+			const tabGroupsApi = (
+				browser as typeof browser & {
+					tabGroups?: {
+						update: (
+							groupId: number,
+							updateProperties: { title?: string; color?: string },
+						) => Promise<unknown>;
+					};
+				}
+			).tabGroups;
+			if (tabGroupsApi?.update) {
+				await tabGroupsApi.update(groupId, {
+					title: `Daam · ${query}`,
+					color: "grey",
+				});
+			}
+		} catch {
+			// Grouping optional if window rejects it.
+		}
+	}
+}
 
-async function loadSelectorDebugSetting(): Promise<void> {
-	if (!import.meta.env.DEV) {
+async function launchMarketplaceSearch(query: string, urls: string[]): Promise<void> {
+	if (state.launching) {
 		return;
 	}
-	try {
-		const stored = await browser.storage.local.get(SELECTOR_DEBUG_KEY);
-		selectorDebugEnabled.val = stored[SELECTOR_DEBUG_KEY] === true;
-	} catch {
-		selectorDebugEnabled.val = false;
-	}
-}
+	state.launching = true;
+	searchSubmit.disabled = true;
 
-async function loadSyncStatus(): Promise<void> {
 	try {
-		const stored = await browser.storage.local.get("daam_sync_status");
-		updateSyncStatus(stored.daam_sync_status as SyncStatus | undefined);
-	} catch {
-		model.val = { ...model.val, error: "Unable to read sync status" };
-	}
-}
-
-async function loadLocalContributions(): Promise<void> {
-	try {
-		const stored = await browser.storage.local.get(USER_CONTRIBUTIONS_KEY);
-		const value = stored[USER_CONTRIBUTIONS_KEY];
-		if (
-			value !== undefined &&
-			(typeof value !== "number" || !Number.isSafeInteger(value) || value < 0)
-		) {
-			throw new Error("Stored contribution count is invalid.");
+		// Wait briefly for the SW immediate ACK; fall back directly if SW is unavailable/aborted.
+		const ack = await sendMessageWithTimeout<{ accepted?: boolean; launched?: number }>(
+			{
+				type: "LAUNCH_MARKETPLACE_SEARCH",
+				query,
+				urls,
+			},
+			900,
+		);
+		const handledBySw =
+			ack?.accepted === true || (typeof ack?.launched === "number" && ack.launched > 0);
+		if (!handledBySw) {
+			await launchTabsDirectly(query, urls);
 		}
-		localContributions.val = value === undefined ? 0 : value;
-	} catch {
-		model.val = { ...model.val, error: "Unable to read contribution count" };
+		window.close();
+	} finally {
+		state.launching = false;
+		searchSubmit.disabled = false;
 	}
 }
 
-async function loadGlobalStats(): Promise<void> {
-	try {
-		const result: unknown = await browser.runtime.sendMessage({
-			type: "FETCH_GLOBAL_STATS",
-		});
-		globalStats.val = isStatsResponse(result) ? result : null;
-	} catch {
-		globalStats.val = null;
-	}
-}
+searchShell.addEventListener("animationend", () => {
+	searchShell.classList.remove("is-shaking");
+});
 
-function updateSyncStatus(status?: SyncStatus): void {
-	if (status?.stage === "pushed") {
-		const remaining = 15_000 - (Date.now() - status.updatedAt);
-		if (remaining <= 0) {
-			model.val = { ...model.val, syncStatus: undefined };
-			return;
+toggleAllBtn.addEventListener("click", () => {
+	const category = getActiveCategory();
+	const currentSelected = getSelectedStoresInCategory().length;
+	const selectAll = currentSelected !== category.stores.length;
+	for (const store of category.stores) {
+		if (selectAll) {
+			state.enabledStoreIds.add(store.id);
+		} else {
+			state.enabledStoreIds.delete(store.id);
 		}
-		setTimeout(() => {
-			if (model.val.syncStatus?.updatedAt === status.updatedAt) {
-				model.val = { ...model.val, syncStatus: undefined };
-			}
-		}, remaining);
 	}
-	model.val = { ...model.val, syncStatus: status };
-}
+	persistEnabledStores();
+	renderStores();
+});
+
+searchForm.addEventListener("submit", (event) => {
+	event.preventDefault();
+	const query = searchInput.value.trim();
+	const selectedStores = getSelectedStoresInCategory();
+	if (!query || selectedStores.length === 0) {
+		shakeSearchShell();
+		return;
+	}
+	const urls = selectedStores.map((store) => store.buildUrl(query));
+	void launchMarketplaceSearch(query, urls);
+});
 
 browser.storage.onChanged.addListener((changes, areaName) => {
 	if (areaName !== "local") {
 		return;
 	}
-	if (changes.daam_sync_status) {
-		updateSyncStatus(changes.daam_sync_status.newValue as SyncStatus | undefined);
+	if (changes[DAAM_THEME_STORAGE_KEY]) {
+		applyTheme(normalizeTheme(changes[DAAM_THEME_STORAGE_KEY].newValue));
 	}
-	if (changes[USER_CONTRIBUTIONS_KEY]) {
-		const value = changes[USER_CONTRIBUTIONS_KEY].newValue;
-		if (value === undefined) {
-			localContributions.val = 0;
-		} else if (typeof value === "number" && Number.isSafeInteger(value) && value >= 0) {
-			localContributions.val = value;
-		} else {
-			model.val = { ...model.val, error: "Contribution count is invalid" };
-		}
+	if (changes[DAAM_ENABLED_STORES_STORAGE_KEY]) {
+		state.enabledStoreIds = new Set(
+			normalizeEnabledStores(changes[DAAM_ENABLED_STORES_STORAGE_KEY].newValue),
+		);
+		renderStores();
+	}
+	if (import.meta.env.DEV && changes[USER_CONTRIBUTIONS_KEY] && devContribLabel) {
+		const count = changes[USER_CONTRIBUTIONS_KEY].newValue;
+		devContribLabel.textContent = `${typeof count === "number" ? count : 0} by you`;
+	}
+	if (import.meta.env.DEV && changes.daam_sync_status && devSyncLabel) {
+		const status = changes.daam_sync_status.newValue as { stage?: string } | undefined;
+		devSyncLabel.textContent = status?.stage ?? "Idle";
 	}
 });
 
-void Promise.all([
-	loadSelectorDebugSetting(),
-	loadSyncStatus(),
-	loadLocalContributions(),
-	loadGlobalStats(),
-	inspectActiveTab(),
-]);
+async function hydratePopup(): Promise<void> {
+	const keysToRead = [
+		DAAM_THEME_STORAGE_KEY,
+		DAAM_ENABLED_STORES_STORAGE_KEY,
+		DAAM_POPUP_CATEGORY_STORAGE_KEY,
+		...(import.meta.env.DEV ? [SELECTOR_DEBUG_KEY, USER_CONTRIBUTIONS_KEY, "daam_sync_status"] : []),
+	];
+
+	try {
+		const stored = await browser.storage.local.get(keysToRead);
+		applyTheme(normalizeTheme(stored[DAAM_THEME_STORAGE_KEY]));
+		state.enabledStoreIds = new Set(
+			normalizeEnabledStores(stored[DAAM_ENABLED_STORES_STORAGE_KEY]),
+		);
+		if (isStoreCategoryId(stored[DAAM_POPUP_CATEGORY_STORAGE_KEY])) {
+			state.activeCategoryId = stored[DAAM_POPUP_CATEGORY_STORAGE_KEY];
+		}
+		if (import.meta.env.DEV) {
+			if (devDebugCheckbox) {
+				devDebugCheckbox.checked = stored[SELECTOR_DEBUG_KEY] === true;
+			}
+			if (devContribLabel) {
+				const count = stored[USER_CONTRIBUTIONS_KEY];
+				devContribLabel.textContent = `${typeof count === "number" ? count : 0} by you`;
+			}
+			if (devSyncLabel) {
+				const status = stored.daam_sync_status as { stage?: string } | undefined;
+				devSyncLabel.textContent = status?.stage ?? "Idle";
+			}
+		}
+	} catch {
+		applyTheme("light");
+	}
+
+	try {
+		const [activeTab] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
+		applyActiveStoreIndicator(detectActiveStoreFromUrl(activeTab?.url));
+	} catch {
+		applyActiveStoreIndicator(null);
+	}
+
+	renderTabs();
+	renderStores();
+	searchInput.focus();
+}
+
+renderTabs();
+renderStores();
+void hydratePopup();

@@ -11,10 +11,19 @@ import React, {
 } from 'react';
 import { usePathname, useRouter } from 'next/navigation';
 import {
+  applyExtensionStoreIdsToSources,
+  applySettingsStoresToSources,
+  buildProductFromDetail,
   categories,
+  fetchLocalSettings,
+  getExtensionStoreIdsFromSources,
   getOfferMeta,
+  getProductDetailFromApi,
+  getProducts,
+  getSettingsStoreNamesFromSources,
   productsData,
   retailersConfig,
+  saveLocalSettings,
   signInWithGoogle,
   signOutGoogle,
   syncUserProfile,
@@ -36,10 +45,15 @@ import {
   type UserClassification,
 } from '@/lib/config';
 import {
+  EXTENSION_READY_EVENT,
   detectDaamExtension,
+  hasExtensionDomAttribute,
   isExtensionGateBypassed,
   isGatedRoute,
   isPublicRoute,
+  parseExtensionStateMessage,
+  postSettingsToExtension,
+  requestExtensionState,
 } from '@/lib/extension';
 import {
   copyToClipboardSafe,
@@ -141,6 +155,11 @@ interface DaamContextValue {
   currentSortMode: SortMode;
   setSortMode: (mode: SortMode) => void;
   scopeProducts: Product[];
+  catalogProducts: Product[];
+  isCatalogLoading: boolean;
+  catalogError: string | null;
+  refreshCatalog: (options?: { silent?: boolean }) => Promise<Product[]>;
+  upsertCatalogProducts: (items: Product[]) => void;
   storeOptionsForScope: RetailerConfig[];
   selectedBrands: Set<string>;
   activeStoreFilters: Set<string>;
@@ -211,7 +230,7 @@ interface DaamContextValue {
   enableAndFetchLocationNow: (fillCallback?: (data: { city: string; pincode: string; area: string }) => void) => void;
 
   // External retailer search
-  openExternalStoreSearch: (storeName: string, productQuery: string) => void;
+  openExternalStoreSearch: (storeName: string, productQuery: string, directUrl?: string | null) => void;
 
   // Modals
   productModal: ModalState<Product | null>;
@@ -248,9 +267,41 @@ function getScopeKey(category: ShoppingCategory, query: string): string {
   return `${category}|${normaliseSearchText(query)}`;
 }
 
-function computeScopeProducts(category: ShoppingCategory, query: string): Product[] {
+function buildDynamicRetailerConfig(storeKey: string, category: string): RetailerConfig {
+  const normalizedGroup: RetailerConfig['group'] =
+    category.toLowerCase().includes('lab')
+      ? 'Lab Tests'
+      : category.toLowerCase().includes('pharma')
+        ? 'Pharma'
+        : category.toLowerCase().includes('quick')
+          ? 'Quick Commerce'
+          : 'E-commerce';
+  return {
+    key: storeKey,
+    group: normalizedGroup,
+    deliveryCharge: 0,
+    searchUrl: `https://www.google.com/search?q=${encodeURIComponent(storeKey + ' ')}`,
+    defaultEta: '2 days',
+    defaultLastUpdated: 'Updated recently',
+    sqliteMarketplace: storeKey,
+  };
+}
+
+function getAllRetailersForProduct(product: Product): RetailerConfig[] {
+  const knownKeys = new Set(retailersConfig.map((r) => r.key));
+  const extras = Object.keys(product.storePriceMap)
+    .filter((key) => !knownKeys.has(key))
+    .map((key) => buildDynamicRetailerConfig(key, product.category));
+  return extras.length ? [...retailersConfig, ...extras] : [...retailersConfig];
+}
+
+function computeScopeProducts(
+  sourceProducts: readonly Product[],
+  category: ShoppingCategory,
+  query: string,
+): Product[] {
   const terms = normaliseSearchText(query).split(/\s+/).filter(Boolean);
-  return productsData.filter(
+  return sourceProducts.filter(
     (p) =>
       productMatchesCategory(p, category, retailersConfig) &&
       terms.every((term) => productSearchHaystack(p).includes(term)),
@@ -259,19 +310,25 @@ function computeScopeProducts(category: ShoppingCategory, query: string): Produc
 
 function computeStoreOptions(scope: Product[]): RetailerConfig[] {
   const keys = new Set<string>();
+  const dynamicExtras = new Map<string, RetailerConfig>();
+  const knownKeys = new Set(retailersConfig.map((r) => r.key));
+
   for (const p of scope) {
-    for (const s of retailersConfig) {
-      if (getProductStorePrice(p, s) !== null) keys.add(s.key);
+    for (const s of getAllRetailersForProduct(p)) {
+      if (getProductStorePrice(p, s) !== null) {
+        keys.add(s.key);
+        if (!knownKeys.has(s.key) && !dynamicExtras.has(s.key)) {
+          dynamicExtras.set(s.key, s);
+        }
+      }
     }
   }
-  return retailersConfig.filter((s) => keys.has(s.key));
+  return [...retailersConfig.filter((s) => keys.has(s.key)), ...dynamicExtras.values()];
 }
 
 function computeScopeBounds(scope: Product[]): { min: number; max: number } {
   const allPrices = scope.flatMap((p) =>
-    retailersConfig
-      .map((s) => getProductStorePrice(p, s))
-      .filter((v): v is number => v !== null && Number.isFinite(v)),
+    Object.values(p.storePriceMap).filter((v): v is number => Number.isFinite(Number(v))),
   );
   return {
     min: allPrices.length ? Math.floor(Math.min(...allPrices)) : 0,
@@ -386,10 +443,26 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
   const toastTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const fillModalCallbackRef = useRef<((data: { city: string; pincode: string; area: string }) => void) | null>(null);
   const scopeKeyRef = useRef<string>('');
+  const sqlSettingsLoadedRef = useRef(false);
+  const lastSqlThemeRef = useRef<ThemeMode | null>(null);
+  const lastSqlStoresJsonRef = useRef<string | null>(null);
+  const lastSqlPinRef = useRef<string | null>(null);
+  const lastExtThemeRef = useRef<ThemeMode | null>(null);
+  const lastExtStoresJsonRef = useRef<string | null>(null);
+  const extStateReceivedRef = useRef(false);
+  const pushedDefaultsToExtRef = useRef(false);
+  const connectedSourcesRef = useRef<Record<string, boolean>>(createDefaultSources());
+  const themeRef = useRef<ThemeMode>('light');
+  const lastCatalogFetchAtRef = useRef<number>(0);
+  const catalogFetchInFlightRef = useRef<boolean>(false);
 
   const [theme, setTheme] = useState<ThemeMode>('light');
   const [previousRoute, setPreviousRoute] = useState<'/' | '/results'>('/');
   const [activeDropdown, setActiveDropdown] = useState<DropdownId>('none');
+
+  const [catalogProducts, setCatalogProducts] = useState<Product[]>([]);
+  const [isCatalogLoading, setIsCatalogLoading] = useState<boolean>(true);
+  const [catalogError, setCatalogError] = useState<string | null>(null);
 
   const [extensionBypassed] = useState<boolean>(() => isExtensionGateBypassed());
   const [extensionInstalled, setExtensionInstalled] = useState<boolean>(false);
@@ -422,9 +495,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
   const [activeShoppingCategory, setActiveShoppingCategory] = useState<ShoppingCategory>('All Shopping');
   const [activeSearchQuery, setActiveSearchQuery] = useState<string>('');
   const [currentSortMode, setSortMode] = useState<SortMode>('price-asc');
-  const [selectedBrands, setSelectedBrands] = useState<Set<string>>(
-    () => new Set(productsData.map((p) => p.brand)),
-  );
+  const [selectedBrands, setSelectedBrands] = useState<Set<string>>(() => new Set());
   const [activeStoreFilters, setActiveStoreFilters] = useState<Set<string>>(
     () => new Set(retailersConfig.map((s) => s.key)),
   );
@@ -469,11 +540,147 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     setActiveDropdown('none');
   }, []);
 
+  useEffect(() => {
+    connectedSourcesRef.current = connectedSources;
+  }, [connectedSources]);
+
+  useEffect(() => {
+    themeRef.current = theme;
+  }, [theme]);
+
   const applyThemeToDom = useCallback((next: ThemeMode) => {
     document.documentElement.dataset.theme = next;
     const meta = document.querySelector('meta[name="theme-color"]');
     if (meta) meta.setAttribute('content', next === 'dark' ? '#09090b' : '#f4f5f7');
   }, []);
+
+  const persistPinToSettings = useCallback((rawPin: string | undefined) => {
+    const cleanPin = String(rawPin ?? '').replace(/\D/g, '').slice(0, 6);
+    if (!/^\d{6}$/.test(cleanPin) || cleanPin === lastSqlPinRef.current) return;
+    lastSqlPinRef.current = cleanPin;
+    void saveLocalSettings({ active_pincode: cleanPin }).catch(() => {
+      // Keep UI responsive even if the local API is temporarily unreachable.
+    });
+  }, []);
+
+  const applyPinFromSettings = useCallback((rawPin: string) => {
+    const cleanPin = String(rawPin ?? '').replace(/\D/g, '').slice(0, 6);
+    if (!/^\d{6}$/.test(cleanPin)) return;
+    lastSqlPinRef.current = cleanPin;
+    setLocations((prev) => {
+      const existingIdx = prev.findIndex((loc) => loc.pincode === cleanPin);
+      if (existingIdx >= 0) {
+        setLocIndex(existingIdx);
+        return prev;
+      }
+      const nextEntry: SavedLocation = {
+        label: `PIN ${cleanPin}`,
+        city: `PIN ${cleanPin}`,
+        pincode: cleanPin,
+        tag: 'Other',
+        area: `Synced delivery PIN ${cleanPin}`,
+        isAuto: false,
+      };
+      setLocIndex(0);
+      return [nextEntry, ...prev];
+    });
+  }, []);
+
+  const mergeBrandAndStoreBounds = useCallback((items: readonly Product[]) => {
+    if (!items.length) return;
+    setSelectedBrands((prev) => {
+      const next = new Set(prev);
+      for (const p of items) next.add(p.brand);
+      return next;
+    });
+    setActiveStoreFilters((prev) => {
+      const next = new Set(prev);
+      for (const p of items) {
+        for (const storeKey of Object.keys(p.storePriceMap)) {
+          if (connectedSourcesRef.current[storeKey] !== false) {
+            next.add(storeKey);
+          }
+        }
+      }
+      return next;
+    });
+    const bounds = computeScopeBounds([...items]);
+    setMinPriceFilter((prev) => (prev > bounds.min ? bounds.min : prev));
+    setMaxPriceFilter((prev) => (prev < bounds.max ? bounds.max : prev));
+  }, []);
+
+  const upsertCatalogProducts = useCallback(
+    (items: Product[]) => {
+      if (!items.length) return;
+      setCatalogProducts((prev) => {
+        const byId = new Map<string, Product>();
+        for (const existing of prev) byId.set(existing.id.toLowerCase(), existing);
+        for (const incoming of items) {
+          // Drop stale duplicate cards that share an ASIN/SKU with the freshly fetched group.
+          const incomingIds = new Set(
+            [incoming.id, incoming.canonicalId ?? '', ...(incoming.rawGroupAsins ?? [])]
+              .map((s) => s.toLowerCase())
+              .filter(Boolean),
+          );
+          for (const [key, existing] of [...byId.entries()]) {
+            const existingIds = [existing.id, existing.canonicalId ?? '', ...(existing.rawGroupAsins ?? [])]
+              .map((s) => s.toLowerCase())
+              .filter(Boolean);
+            if (existingIds.some((id) => incomingIds.has(id))) {
+              byId.delete(key);
+            }
+          }
+          byId.set(incoming.id.toLowerCase(), incoming);
+        }
+        return [...byId.values()];
+      });
+      mergeBrandAndStoreBounds(items);
+    },
+    [mergeBrandAndStoreBounds],
+  );
+
+  const refreshCatalog = useCallback(
+    async (options?: { silent?: boolean }): Promise<Product[]> => {
+      const silent = Boolean(options?.silent);
+      if (silent) {
+        if (catalogFetchInFlightRef.current) return [];
+        if (Date.now() - lastCatalogFetchAtRef.current < 5000) return [];
+      }
+
+      catalogFetchInFlightRef.current = true;
+      lastCatalogFetchAtRef.current = Date.now();
+      if (!silent) {
+        setIsCatalogLoading(true);
+        setCatalogError(null);
+      }
+
+      try {
+        const liveProducts = await getProducts();
+        setCatalogProducts(liveProducts);
+        setCatalogError(null);
+        if (silent) {
+          mergeBrandAndStoreBounds(liveProducts);
+        } else {
+          setSelectedBrands(new Set(liveProducts.map((p) => p.brand)));
+          const bounds = computeScopeBounds(liveProducts);
+          setMinPriceFilter(bounds.min);
+          setMaxPriceFilter(bounds.max);
+        }
+        return liveProducts;
+      } catch {
+        if (!silent) {
+          setCatalogError(
+            'Unable to reach local SQLite catalog API. Check that localhost:3000 is running.',
+          );
+        }
+        return [];
+      } finally {
+        catalogFetchInFlightRef.current = false;
+        if (!silent) setIsCatalogLoading(false);
+      }
+    },
+    [mergeBrandAndStoreBounds],
+  );
 
   // Track previous route for "Back to Home" / "Back to Search Results" button labels.
   useEffect(() => {
@@ -508,7 +715,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
       if (saved.cart && typeof saved.cart === 'object') {
         const nextCart: Record<string, number> = {};
         for (const [id, qty] of Object.entries(saved.cart as Record<string, unknown>)) {
-          if (productsData.some((p) => p.id === id)) {
+          if (id.trim()) {
             const val = Math.max(0, Math.min(99, Math.floor(Number(qty) || 0)));
             if (val > 0) nextCart[id] = val;
           }
@@ -520,8 +727,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
         setWishlist(
           new Set(
             saved.wishlist.filter(
-              (id): id is string =>
-                typeof id === 'string' && productsData.some((p) => p.id === id),
+              (id): id is string => typeof id === 'string' && Boolean(id.trim()),
             ),
           ),
         );
@@ -642,26 +848,188 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     // Apply document theme (also covers inline script sync).
     const domTheme = document.documentElement.dataset.theme === 'dark' ? 'dark' : initialTheme;
     setTheme(domTheme);
+    themeRef.current = domTheme;
     applyThemeToDom(domTheme);
+
+    // Check DOM marker synchronously so OnboardingOverlay never flashes when the extension bridge ran at document_start.
+    if (hasExtensionDomAttribute()) {
+      setExtensionInstalled(true);
+      setExtensionChecked(true);
+    }
 
     setHydrated(true);
   }, [applyThemeToDom]);
 
-  // Run real WXT extension detection (DOM attribute or postMessage handshake) once hydrated.
+  // Load live SQLite catalog & persisted settings once hydrated.
   useEffect(() => {
     if (!hydrated) return;
     let active = true;
-    void detectDaamExtension().then((result) => {
-      if (!active) return;
-      if (result.installed) {
-        setExtensionInstalled(true);
-      }
-      setExtensionChecked(true);
-    });
+
+    void refreshCatalog();
+
+    void fetchLocalSettings()
+      .then((settings) => {
+        if (!active || !settings) return;
+        sqlSettingsLoadedRef.current = true;
+        lastSqlThemeRef.current = settings.theme;
+        lastSqlPinRef.current = settings.active_pincode;
+
+        const mappedSources = applySettingsStoresToSources(settings.enabled_stores);
+        const mappedStoreNames = getSettingsStoreNamesFromSources(mappedSources);
+        const mappedJson = JSON.stringify(mappedStoreNames);
+        lastSqlStoresJsonRef.current = mappedJson;
+
+        // Only overwrite theme/stores from SQLite if the extension hasn't already supplied live overrides.
+        if (lastExtThemeRef.current === null) {
+          setTheme(settings.theme);
+          themeRef.current = settings.theme;
+          applyThemeToDom(settings.theme);
+          try {
+            localStorage.setItem(DAAM_THEME_KEY, settings.theme);
+          } catch {
+            // Ignore storage errors.
+          }
+        }
+
+        if (lastExtStoresJsonRef.current === null) {
+          setConnectedSources(mappedSources);
+          connectedSourcesRef.current = mappedSources;
+          setActiveStoreFilters(
+            new Set(retailersConfig.filter((s) => mappedSources[s.key]).map((s) => s.key)),
+          );
+        }
+
+        applyPinFromSettings(settings.active_pincode);
+
+        // If the bridge answered earlier without stored keys, seed chrome.storage.local from SQLite once.
+        if (
+          extStateReceivedRef.current &&
+          !pushedDefaultsToExtRef.current &&
+          (lastExtThemeRef.current === null || lastExtStoresJsonRef.current === null)
+        ) {
+          pushedDefaultsToExtRef.current = true;
+          postSettingsToExtension({
+            ...(lastExtThemeRef.current === null ? { theme: settings.theme } : {}),
+            ...(lastExtStoresJsonRef.current === null
+              ? { enabledStores: getExtensionStoreIdsFromSources(mappedSources) }
+              : {}),
+          });
+        }
+      })
+      .catch(() => {
+        // Keep localStorage fallback smoothly if API is unavailable.
+      });
+
     return () => {
       active = false;
     };
-  }, [hydrated]);
+  }, [applyPinFromSettings, applyThemeToDom, hydrated, refreshCatalog]);
+
+  // Listen persistently for WXT bridge ready events & live `DAAM_EXTENSION_STATE` updates.
+  useEffect(() => {
+    if (!hydrated) return;
+    let active = true;
+
+    const unlockFromExtension = () => {
+      setExtensionInstalled(true);
+      setExtensionChecked(true);
+      setIsOnboardingOpen(false);
+    };
+
+    const onExtensionReady = () => {
+      if (!active) return;
+      unlockFromExtension();
+      requestExtensionState();
+    };
+
+    const onBridgeMessage = (event: MessageEvent) => {
+      if (!active || event.source !== window || event.origin !== window.location.origin) return;
+      const msg = parseExtensionStateMessage(event.data);
+      if (!msg) return;
+
+      extStateReceivedRef.current = true;
+      unlockFromExtension();
+
+      if (msg.theme !== undefined) {
+        lastExtThemeRef.current = msg.theme;
+        if (msg.theme !== themeRef.current) {
+          setTheme(msg.theme);
+          themeRef.current = msg.theme;
+          applyThemeToDom(msg.theme);
+          try {
+            localStorage.setItem(DAAM_THEME_KEY, msg.theme);
+          } catch {
+            // Ignore storage errors.
+          }
+        }
+        if (msg.theme !== lastSqlThemeRef.current) {
+          lastSqlThemeRef.current = msg.theme;
+          void saveLocalSettings({ theme: msg.theme }).catch(() => undefined);
+        }
+      }
+
+      if (msg.enabledStores !== undefined) {
+        const nextExtJson = JSON.stringify(msg.enabledStores);
+        lastExtStoresJsonRef.current = nextExtJson;
+        const mergedSources = applyExtensionStoreIdsToSources(
+          connectedSourcesRef.current,
+          msg.enabledStores,
+        );
+        const mergedNames = getSettingsStoreNamesFromSources(mergedSources);
+        const mergedNamesJson = JSON.stringify(mergedNames);
+        const currentNamesJson = JSON.stringify(
+          getSettingsStoreNamesFromSources(connectedSourcesRef.current),
+        );
+
+        if (mergedNamesJson !== currentNamesJson) {
+          setConnectedSources(mergedSources);
+          connectedSourcesRef.current = mergedSources;
+          setActiveStoreFilters(
+            new Set(retailersConfig.filter((s) => mergedSources[s.key]).map((s) => s.key)),
+          );
+        }
+        if (mergedNamesJson !== lastSqlStoresJsonRef.current) {
+          lastSqlStoresJsonRef.current = mergedNamesJson;
+          void saveLocalSettings({ enabled_stores: mergedNames }).catch(() => undefined);
+        }
+      }
+
+      // If the extension hasn't persisted keys yet and SQLite is loaded, push SQLite defaults once.
+      if (
+        sqlSettingsLoadedRef.current &&
+        !pushedDefaultsToExtRef.current &&
+        (msg.theme === undefined || msg.enabledStores === undefined)
+      ) {
+        pushedDefaultsToExtRef.current = true;
+        postSettingsToExtension({
+          ...(msg.theme === undefined ? { theme: themeRef.current } : {}),
+          ...(msg.enabledStores === undefined
+            ? { enabledStores: getExtensionStoreIdsFromSources(connectedSourcesRef.current) }
+            : {}),
+        });
+      }
+    };
+
+    window.addEventListener(EXTENSION_READY_EVENT, onExtensionReady);
+    window.addEventListener('message', onBridgeMessage);
+
+    void detectDaamExtension().then((result) => {
+      if (!active) return;
+      if (result.installed) {
+        unlockFromExtension();
+        // Ask bridge for current chrome.storage.local values even when detected via DOM attribute.
+        requestExtensionState();
+      } else {
+        setExtensionChecked(true);
+      }
+    });
+
+    return () => {
+      active = false;
+      window.removeEventListener(EXTENSION_READY_EVENT, onExtensionReady);
+      window.removeEventListener('message', onBridgeMessage);
+    };
+  }, [applyThemeToDom, hydrated]);
 
   // Persist app state whenever client state changes post-hydration.
   useEffect(() => {
@@ -749,6 +1117,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
         return next;
       });
       setLocIndex(0);
+      persistPinToSettings(cleanPin);
 
       const syncMsg = `Synced (${resolved.sourceLabel}): ${label}`;
       setAutoLocationStatus(syncMsg);
@@ -756,7 +1125,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
       if (!silent) showToast(`Location synced: ${label}`);
       return true;
     },
-    [showToast],
+    [persistPinToSettings, showToast],
   );
 
   const handleCoordsUpdate = useCallback(
@@ -904,18 +1273,29 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     router,
   ]);
 
-  // Re-attach watcher when tab becomes visible.
+  // Re-attach watcher & silently refresh live SQLite catalog when returning to this tab.
   useEffect(() => {
     const onVisibility = () => {
-      if (document.visibilityState === 'visible' && autoLocationEnabled && geoWatchIdRef.current === null) {
+      if (document.visibilityState !== 'visible') return;
+      if (autoLocationEnabled && geoWatchIdRef.current === null) {
         startContinuousLocationWatch(false, true);
+      }
+      if (hydrated) {
+        void refreshCatalog({ silent: true });
+      }
+    };
+    const onFocus = () => {
+      if (hydrated) {
+        void refreshCatalog({ silent: true });
       }
     };
     document.addEventListener('visibilitychange', onVisibility);
+    window.addEventListener('focus', onFocus);
     return () => {
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('focus', onFocus);
     };
-  }, [autoLocationEnabled, startContinuousLocationWatch]);
+  }, [autoLocationEnabled, hydrated, refreshCatalog, startContinuousLocationWatch]);
 
   // Global Escape key handler for modals & dropdowns.
   useEffect(() => {
@@ -940,16 +1320,21 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     };
   }, [stopLocationWatcher]);
 
-  // Theme toggle
+  // Theme toggle (persists to localStorage, SQLite PUT /api/settings, and WXT bridge)
   const toggleTheme = useCallback(() => {
     setTheme((prev) => {
       const next: ThemeMode = prev === 'dark' ? 'light' : 'dark';
+      themeRef.current = next;
+      lastSqlThemeRef.current = next;
+      lastExtThemeRef.current = next;
       applyThemeToDom(next);
       try {
         localStorage.setItem(DAAM_THEME_KEY, next);
       } catch {
         // Ignore storage errors.
       }
+      void saveLocalSettings({ theme: next }).catch(() => undefined);
+      postSettingsToExtension({ theme: next });
       showToast(`${next === 'dark' ? 'Dark' : 'Light'} mode`);
       return next;
     });
@@ -1051,20 +1436,26 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
 
   // Search, filter & sort
   const setScopeDefaults = useCallback(
-    (category: ShoppingCategory, query: string, reset = true) => {
+    (category: ShoppingCategory, query: string, reset = true, overrideProducts?: readonly Product[]) => {
       const key = getScopeKey(category, query);
       if (!reset && key === scopeKeyRef.current) return;
       scopeKeyRef.current = key;
-      const scope = computeScopeProducts(category, query);
+      const scope = computeScopeProducts(overrideProducts ?? catalogProducts, category, query);
       setSelectedBrands(new Set(scope.map((p) => p.brand)));
       const stores = computeStoreOptions(scope);
-      setActiveStoreFilters(new Set(stores.map((s) => s.key)));
+      setActiveStoreFilters(
+        new Set(
+          stores
+            .filter((s) => connectedSourcesRef.current[s.key] !== false)
+            .map((s) => s.key),
+        ),
+      );
       const { min, max } = computeScopeBounds(scope);
       setMinPriceFilter(min);
       setMaxPriceFilter(max);
       setSelectedSpec('All specifications');
     },
-    [],
+    [catalogProducts],
   );
 
   const applyScopeFromParams = useCallback(
@@ -1085,13 +1476,14 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
       setActiveSearchQuery(q);
       setActiveDropdown('none');
       setScopeDefaults(activeShoppingCategory, q, true);
+      void refreshCatalog({ silent: true });
       const params = new URLSearchParams({ q });
       if (activeShoppingCategory !== 'All Shopping') {
         params.set('category', activeShoppingCategory);
       }
       router.push(`/results?${params.toString()}`);
     },
-    [activeShoppingCategory, router, setScopeDefaults],
+    [activeShoppingCategory, refreshCatalog, router, setScopeDefaults],
   );
 
   const handleLiveSearchInput = useCallback(
@@ -1128,8 +1520,8 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
   );
 
   const scopeProducts = useMemo(
-    () => computeScopeProducts(activeShoppingCategory, activeSearchQuery),
-    [activeSearchQuery, activeShoppingCategory],
+    () => computeScopeProducts(catalogProducts, activeShoppingCategory, activeSearchQuery),
+    [activeSearchQuery, activeShoppingCategory, catalogProducts],
   );
 
   const storeOptionsForScope = useMemo(
@@ -1139,11 +1531,11 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
 
   const getAvailableStoreOffers = useCallback(
     (product: Product): StoreOffer[] =>
-      retailersConfig
+      getAllRetailersForProduct(product)
         .filter(
           (store) =>
-            connectedSources[store.key] &&
-            activeStoreFilters.has(store.key) &&
+            connectedSources[store.key] !== false &&
+            (activeStoreFilters.has(store.key) || !retailersConfig.some((r) => r.key === store.key)) &&
             getProductStorePrice(product, store) !== null,
         )
         .map((store) => {
@@ -1174,12 +1566,13 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
       })
       .filter((p) => {
         const specText = normaliseSearchText(p.specifications.join(' '));
-        const matchBrand = selectedBrands.has(p.brand);
+        const matchBrand = selectedBrands.size === 0 || selectedBrands.has(p.brand);
         const matchSpec =
           selectedSpec === 'All specifications' ||
           specText.includes(normaliseSearchText(selectedSpec));
-        const matchPrice = p._minPrice >= minPriceFilter && p._minPrice <= maxPriceFilter;
-        return matchBrand && matchSpec && matchPrice && p._offers.length > 0;
+        const matchPrice =
+          p._offers.length > 0 && p._minPrice >= minPriceFilter && p._minPrice <= maxPriceFilter;
+        return matchBrand && matchSpec && matchPrice;
       })
       .sort((a, b) => {
         if (currentSortMode === 'price-desc') return b._minPrice - a._minPrice;
@@ -1206,17 +1599,32 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     });
   }, []);
 
-  const toggleStoreFilter = useCallback((storeKey: string, checked: boolean) => {
-    setActiveStoreFilters((prev) => {
-      const next = new Set(prev);
-      if (checked) next.add(storeKey);
-      else next.delete(storeKey);
-      return next;
-    });
-    if (checked) {
-      setConnectedSources((prev) => ({ ...prev, [storeKey]: true }));
-    }
+  const persistConnectedSources = useCallback((nextSources: Record<string, boolean>) => {
+    connectedSourcesRef.current = nextSources;
+    const enabledNames = getSettingsStoreNamesFromSources(nextSources);
+    const extIds = getExtensionStoreIdsFromSources(nextSources);
+    lastSqlStoresJsonRef.current = JSON.stringify(enabledNames);
+    lastExtStoresJsonRef.current = JSON.stringify(extIds);
+    void saveLocalSettings({ enabled_stores: enabledNames }).catch(() => undefined);
+    postSettingsToExtension({ enabledStores: extIds });
   }, []);
+
+  const toggleStoreFilter = useCallback(
+    (storeKey: string, checked: boolean) => {
+      setActiveStoreFilters((prev) => {
+        const next = new Set(prev);
+        if (checked) next.add(storeKey);
+        else next.delete(storeKey);
+        return next;
+      });
+      if (checked && !connectedSourcesRef.current[storeKey]) {
+        const nextSources = { ...connectedSourcesRef.current, [storeKey]: true };
+        setConnectedSources(nextSources);
+        persistConnectedSources(nextSources);
+      }
+    },
+    [persistConnectedSources],
+  );
 
   const updatePriceBounds = useCallback(
     (minVal: number, maxVal: number) => {
@@ -1276,7 +1684,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
   }, []);
 
   const toggleWishlist = useCallback((productId: string) => {
-    if (!productsData.some((p) => p.id === productId)) return;
+    if (!productId.trim()) return;
     setWishlist((prev) => {
       const next = new Set(prev);
       if (next.has(productId)) next.delete(productId);
@@ -1293,18 +1701,20 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
 
   const toggleShoppingSource = useCallback(
     (storeKey: string) => {
-      if (!Object.prototype.hasOwnProperty.call(connectedSources, storeKey)) return;
-      const nextState = !connectedSources[storeKey];
-      setConnectedSources((prev) => ({ ...prev, [storeKey]: nextState }));
+      if (!Object.prototype.hasOwnProperty.call(connectedSourcesRef.current, storeKey)) return;
+      const nextState = !connectedSourcesRef.current[storeKey];
+      const nextSources = { ...connectedSourcesRef.current, [storeKey]: nextState };
+      setConnectedSources(nextSources);
       setActiveStoreFilters((prev) => {
         const next = new Set(prev);
         if (nextState) next.add(storeKey);
         else next.delete(storeKey);
         return next;
       });
+      persistConnectedSources(nextSources);
       showToast(`${storeKey} ${nextState ? 'enabled' : 'disabled'}`);
     },
-    [connectedSources, showToast],
+    [persistConnectedSources, showToast],
   );
 
   // Profile & QR
@@ -1547,9 +1957,10 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
         setAutoLocationEnabled(false);
         stopLocationWatcher();
       }
+      persistPinToSettings(target.pincode);
       showToast(`Delivering to ${target.label}`);
     },
-    [autoLocationEnabled, locations, showToast, stopLocationWatcher],
+    [autoLocationEnabled, locations, persistPinToSettings, showToast, stopLocationWatcher],
   );
 
   const saveAddress = useCallback(
@@ -1567,10 +1978,11 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
         }
         return next;
       });
+      persistPinToSettings(entry.pincode);
       setAddressModal((prev) => ({ ...prev, isOpen: false }));
       showToast(`Delivering to ${label}`);
     },
-    [showToast],
+    [persistPinToSettings, showToast],
   );
 
   const removeAddress = useCallback(
@@ -1653,23 +2065,57 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     [startContinuousLocationWatch],
   );
 
-  // External retailer search
-  const openExternalStoreSearch = useCallback((storeName: string, productQuery: string) => {
-    const retailer = retailersConfig.find((item) => item.key === storeName);
-    if (!retailer) return;
-    window.open(
-      retailer.searchUrl + encodeURIComponent(String(productQuery || '').trim()),
-      '_blank',
-      'noopener,noreferrer',
-    );
-  }, []);
+  // External retailer search (prefers direct scraped productUrl when available)
+  const openExternalStoreSearch = useCallback(
+    (storeName: string, productQuery: string, directUrl?: string | null) => {
+      if (directUrl && /^https?:\/\//i.test(directUrl.trim())) {
+        window.open(directUrl.trim(), '_blank', 'noopener,noreferrer');
+        return;
+      }
+      const retailer = retailersConfig.find((item) => item.key === storeName);
+      if (!retailer) return;
+      window.open(
+        retailer.searchUrl + encodeURIComponent(String(productQuery || '').trim()),
+        '_blank',
+        'noopener,noreferrer',
+      );
+    },
+    [],
+  );
 
   // Modals
-  const openProductModal = useCallback((productId: string, triggerEl?: HTMLElement | null) => {
-    const product = productsData.find((p) => p.id === productId);
-    if (!product) return;
-    setProductModal({ isOpen: true, triggerEl: triggerEl ?? null, data: product });
-  }, []);
+  const openProductModal = useCallback(
+    (productId: string, triggerEl?: HTMLElement | null) => {
+      const lowerId = productId.toLowerCase();
+      const match =
+        catalogProducts.find(
+          (p) =>
+            p.id.toLowerCase() === lowerId ||
+            p.canonicalId?.toLowerCase() === lowerId ||
+            p.rawGroupAsins?.some((id) => id.toLowerCase() === lowerId),
+        ) ?? productsData.find((p) => p.id.toLowerCase() === lowerId);
+
+      if (match) {
+        setProductModal({ isOpen: true, triggerEl: triggerEl ?? null, data: match });
+        return;
+      }
+
+      void getProductDetailFromApi(productId)
+        .then((detail) => {
+          if (!detail) {
+            showToast('Product details not found');
+            return;
+          }
+          const built = buildProductFromDetail(detail);
+          upsertCatalogProducts([built]);
+          setProductModal({ isOpen: true, triggerEl: triggerEl ?? null, data: built });
+        })
+        .catch(() => {
+          showToast('Unable to load product details');
+        });
+    },
+    [catalogProducts, showToast, upsertCatalogProducts],
+  );
 
   const closeProductModal = useCallback(() => {
     setProductModal((prev) => ({ ...prev, isOpen: false }));
@@ -1738,6 +2184,11 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
     currentSortMode,
     setSortMode,
     scopeProducts,
+    catalogProducts,
+    isCatalogLoading,
+    catalogError,
+    refreshCatalog,
+    upsertCatalogProducts,
     storeOptionsForScope,
     selectedBrands,
     activeStoreFilters,

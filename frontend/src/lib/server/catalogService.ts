@@ -64,12 +64,22 @@ export interface SettingsRecord {
 
 export interface IngestResult {
   success: boolean;
-  action: 'INSERTED_NEW' | 'INSERTED_PRICE_CHANGE' | 'UPDATED_METADATA' | 'SKIPPED_DEDUPLICATED' | 'REJECTED_ANOMALY';
+  action:
+    | 'INSERTED_NEW'
+    | 'INSERTED_PRICE_CHANGE'
+    | 'UPDATED_METADATA'
+    | 'SKIPPED_DEDUPLICATED'
+    | 'REJECTED_ANOMALY';
   productId: string;
   snapshotAppended: boolean;
   product?: ProductRow;
   csvMirror?: CsvMirrorResult;
   error?: string;
+}
+
+export interface IngestOptions {
+  /** Skip per-item CSV export inside batch loops so the caller can flush once at the end. */
+  skipCsvMirror?: boolean;
 }
 
 const PLATFORM_TO_MARKETPLACE: Record<string, string> = {
@@ -128,6 +138,24 @@ function toProductRow(row: RawProductRow): ProductRow {
     ...row,
     in_stock: Boolean(row.in_stock),
   };
+}
+
+function formatLogTitle(title: string): string {
+  const clean = title.replace(/\s+/g, ' ').trim();
+  return clean.length > 100 ? `${clean.slice(0, 97)}...` : clean;
+}
+
+function formatLogPrice(price: number): string {
+  return price.toLocaleString('en-IN');
+}
+
+export function formatCsvLogSuffix(csvMirror?: CsvMirrorResult): string {
+  if (!csvMirror) return 'CSV deferred (batch flush pending)';
+  if (csvMirror.ok) return `CSV updated (${csvMirror.rowCount} total rows)`;
+  if (csvMirror.fallbackWritten && csvMirror.fallbackPath) {
+    return `CSV locked -> fallback ${csvMirror.fallbackPath} updated (${csvMirror.rowCount} total rows)`;
+  }
+  return `CSV warning: ${csvMirror.warning ?? 'write failed'}`;
 }
 
 export function normalizeMarketplaceName(input: string): string {
@@ -427,8 +455,12 @@ function parseTimestampIso(input: unknown): string {
   return new Date().toISOString();
 }
 
-export function ingestProduct(rawBody: unknown): { status: number; body: IngestResult } {
+export function ingestProduct(
+  rawBody: unknown,
+  options: IngestOptions = {}
+): { status: number; body: IngestResult } {
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
+    console.warn('[DAAM API] Rejected "unknown" — request body must be a JSON object.');
     return {
       status: 400,
       body: {
@@ -451,6 +483,8 @@ export function ingestProduct(rawBody: unknown): { status: number; body: IngestR
   const mrpNum = rawMrp !== undefined && rawMrp !== null && rawMrp !== '' ? Number(rawMrp) : null;
 
   if (!asinOrSku || !title || !marketplace) {
+    const error = 'asin_or_sku (or productId), title, and marketplace (or platform) are required.';
+    console.warn(`[DAAM API] Rejected "${asinOrSku || 'unknown'}" — ${error}`);
     return {
       status: 422,
       body: {
@@ -458,12 +492,14 @@ export function ingestProduct(rawBody: unknown): { status: number; body: IngestR
         action: 'REJECTED_ANOMALY',
         productId: asinOrSku,
         snapshotAppended: false,
-        error: 'asin_or_sku (or productId), title, and marketplace (or platform) are required.',
+        error,
       },
     };
   }
 
   if (!Number.isFinite(priceNum) || priceNum <= 0) {
+    const error = 'current_price (or dealPrice) must be a positive number.';
+    console.warn(`[DAAM API] Rejected "${asinOrSku}" — ${error}`);
     return {
       status: 422,
       body: {
@@ -471,12 +507,14 @@ export function ingestProduct(rawBody: unknown): { status: number; body: IngestR
         action: 'REJECTED_ANOMALY',
         productId: asinOrSku,
         snapshotAppended: false,
-        error: 'current_price (or dealPrice) must be a positive number.',
+        error,
       },
     };
   }
 
   if (mrpNum !== null && (!Number.isFinite(mrpNum) || mrpNum <= 0)) {
+    const error = 'mrp must be a positive number when provided.';
+    console.warn(`[DAAM API] Rejected "${asinOrSku}" — ${error}`);
     return {
       status: 422,
       body: {
@@ -484,12 +522,16 @@ export function ingestProduct(rawBody: unknown): { status: number; body: IngestR
         action: 'REJECTED_ANOMALY',
         productId: asinOrSku,
         snapshotAppended: false,
-        error: 'mrp must be a positive number when provided.',
+        error,
       },
     };
   }
 
   if (mrpNum !== null && priceNum > mrpNum * 1.05) {
+    const error = 'Anomaly rejected: selling price exceeds MRP by more than 5%.';
+    console.warn(
+      `[DAAM API] Rejected "${asinOrSku}" — ${error} (price=₹${formatLogPrice(priceNum)}, mrp=₹${formatLogPrice(mrpNum)})`
+    );
     return {
       status: 422,
       body: {
@@ -497,7 +539,7 @@ export function ingestProduct(rawBody: unknown): { status: number; body: IngestR
         action: 'REJECTED_ANOMALY',
         productId: asinOrSku,
         snapshotAppended: false,
-        error: 'Anomaly rejected: selling price exceeds MRP by more than 5%.',
+        error,
       },
     };
   }
@@ -561,7 +603,11 @@ export function ingestProduct(rawBody: unknown): { status: number; body: IngestR
     const row = db
       .prepare('SELECT * FROM products WHERE id = ?')
       .get(productId) as unknown as RawProductRow;
-    const csvMirror = writeCsvMirror(db);
+    const csvMirror = options.skipCsvMirror ? undefined : writeCsvMirror(db);
+
+    console.log(
+      `[DAAM API] Saved "${formatLogTitle(title)}" (₹${formatLogPrice(priceNum)}) -> ${formatCsvLogSuffix(csvMirror)}`
+    );
 
     return {
       status: 201,
@@ -625,16 +671,29 @@ export function ingestProduct(rawBody: unknown): { status: number; body: IngestR
     .prepare('SELECT * FROM products WHERE id = ?')
     .get(existing.id) as unknown as RawProductRow;
 
-  const csvMirror =
-    priceChanged || mrpChanged || metadataChanged || !fs.existsSync(resolveCsvPath())
-      ? writeCsvMirror(db)
-      : undefined;
-
   const action: IngestResult['action'] = snapshotAppended
     ? 'INSERTED_PRICE_CHANGE'
     : metadataChanged
       ? 'UPDATED_METADATA'
       : 'SKIPPED_DEDUPLICATED';
+
+  const shouldFlushCsv =
+    !options.skipCsvMirror &&
+    (priceChanged || mrpChanged || metadataChanged || !fs.existsSync(resolveCsvPath()));
+  const csvMirror = shouldFlushCsv ? writeCsvMirror(db) : undefined;
+
+  if (action === 'SKIPPED_DEDUPLICATED') {
+    const totalRows = Number(
+      (db.prepare('SELECT COUNT(*) AS count FROM products').get() as { count: number }).count
+    );
+    console.log(
+      `[DAAM API] Deduplicated "${formatLogTitle(title)}" (₹${formatLogPrice(priceNum)}) — unchanged (${totalRows} total rows)`
+    );
+  } else {
+    console.log(
+      `[DAAM API] Saved "${formatLogTitle(title)}" (₹${formatLogPrice(priceNum)}) -> ${formatCsvLogSuffix(csvMirror)}`
+    );
+  }
 
   return {
     status: 200,
@@ -687,7 +746,9 @@ export function getSettings(): SettingsRecord {
   };
 }
 
-export function updateSettings(rawBody: unknown): { status: number; body: SettingsRecord | { error: string } } {
+export function updateSettings(
+  rawBody: unknown
+): { status: number; body: SettingsRecord | { error: string } } {
   if (!rawBody || typeof rawBody !== 'object' || Array.isArray(rawBody)) {
     return { status: 400, body: { error: 'Request body must be a JSON object.' } };
   }
@@ -774,7 +835,14 @@ export function getProductIntelligenceCompat(platform: string, productId: string
   const maxPrice = sorted[sorted.length - 1];
   const currentPrice = exactOffer.current_price;
 
-  let code: 'tracking_started' | 'lowest_seen' | 'highest_seen' | 'steady' | 'true_deal' | 'fair_price' | 'inflated' = 'fair_price';
+  let code:
+    | 'tracking_started'
+    | 'lowest_seen'
+    | 'highest_seen'
+    | 'steady'
+    | 'true_deal'
+    | 'fair_price'
+    | 'inflated' = 'fair_price';
   let label = 'Fair Price';
   let tone: 'neutral' | 'positive' | 'warning' | 'negative' = 'neutral';
 

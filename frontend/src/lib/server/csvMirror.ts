@@ -2,11 +2,13 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { DatabaseSync } from 'node:sqlite';
-import { resolveCsvPath } from './sqliteDb';
+import { resolveCsvPath, resolveFallbackCsvPath } from './sqliteDb';
 
 export interface CsvMirrorResult {
   ok: boolean;
   path: string;
+  fallbackPath?: string;
+  fallbackWritten?: boolean;
   rowCount: number;
   warning?: string;
 }
@@ -51,6 +53,8 @@ const CSV_HEADERS = [
   'avg_price_1y',
 ] as const;
 
+const LOCK_RETRY_DELAY_MS = 150;
+
 function escapeCsvCell(value: string | number | null | undefined): string {
   if (value === null || value === undefined) return '';
   const str = String(value);
@@ -60,14 +64,68 @@ function escapeCsvCell(value: string | number | null | undefined): string {
   return str;
 }
 
+function getErrorCode(error: unknown): string {
+  if (!error || typeof error !== 'object' || !('code' in error)) return 'UNKNOWN';
+  return String((error as { code?: unknown }).code);
+}
+
 function isWindowsLockError(error: unknown): boolean {
-  if (!error || typeof error !== 'object' || !('code' in error)) return false;
-  const code = String((error as { code?: unknown }).code);
+  const code = getErrorCode(error);
   return code === 'EBUSY' || code === 'EPERM' || code === 'EACCES';
+}
+
+function sleepSyncMs(ms: number): void {
+  try {
+    const buffer = new SharedArrayBuffer(4);
+    const view = new Int32Array(buffer);
+    Atomics.wait(view, 0, 0, ms);
+  } catch {
+    const deadline = Date.now() + ms;
+    while (Date.now() < deadline) {
+      // Short busy-wait fallback if SharedArrayBuffer is unavailable.
+    }
+  }
+}
+
+function unlinkSafe(filePath: string): void {
+  try {
+    if (fs.existsSync(filePath)) {
+      fs.unlinkSync(filePath);
+    }
+  } catch {
+    // Ignore cleanup errors for temp file.
+  }
+}
+
+function atomicWriteFile(targetPath: string, content: string): void {
+  const dir = path.dirname(targetPath);
+  const tmpPath = path.join(
+    dir,
+    `${path.basename(targetPath)}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`
+  );
+  fs.writeFileSync(tmpPath, content, 'utf8');
+  try {
+    fs.renameSync(tmpPath, targetPath);
+  } catch (error) {
+    if (isWindowsLockError(error)) {
+      // Brief single retry for transient Windows AV/indexer/Excel locks.
+      sleepSyncMs(LOCK_RETRY_DELAY_MS);
+      try {
+        fs.renameSync(tmpPath, targetPath);
+        return;
+      } catch (retryError) {
+        unlinkSafe(tmpPath);
+        throw retryError;
+      }
+    }
+    unlinkSafe(tmpPath);
+    throw error;
+  }
 }
 
 export function writeCsvMirror(db: DatabaseSync): CsvMirrorResult {
   const csvPath = resolveCsvPath();
+  const fallbackPath = resolveFallbackCsvPath(csvPath);
   const dir = path.dirname(csvPath);
   fs.mkdirSync(dir, { recursive: true });
 
@@ -127,35 +185,44 @@ export function writeCsvMirror(db: DatabaseSync): CsvMirrorResult {
   }
 
   const content = `${lines.join('\r\n')}\r\n`;
-  const tmpPath = path.join(
-    dir,
-    `${path.basename(csvPath)}.${process.pid}.${Date.now()}.${crypto.randomBytes(4).toString('hex')}.tmp`
-  );
 
   try {
-    // Write to a sibling temp file first so readers never observe a half-written CSV.
-    fs.writeFileSync(tmpPath, content, 'utf8');
-    fs.renameSync(tmpPath, csvPath);
+    atomicWriteFile(csvPath, content);
     return { ok: true, path: csvPath, rowCount: rows.length };
   } catch (error) {
-    try {
-      if (fs.existsSync(tmpPath)) {
-        fs.unlinkSync(tmpPath);
-      }
-    } catch {
-      // Ignore cleanup errors for temp file.
-    }
-
+    const code = getErrorCode(error);
     if (isWindowsLockError(error)) {
-      const code = (error as { code: string }).code;
-      const warning = `CSV mirror skipped because ${csvPath} is locked (${code}). Close Excel or the viewer holding the file; SQLite write succeeded.`;
-      console.warn(`[daam-csv-mirror] ${warning}`);
-      return { ok: false, path: csvPath, rowCount: rows.length, warning };
+      let fallbackWritten = false;
+      try {
+        atomicWriteFile(fallbackPath, content);
+        fallbackWritten = true;
+        console.warn(
+          `[DAAM CSV WARNING] ${csvPath} is locked by another process (${code}) after retrying! Close Excel to resume live writes. Wrote full snapshot (${rows.length} rows) to fallback: ${fallbackPath}`
+        );
+      } catch (fallbackError) {
+        const fbCode = getErrorCode(fallbackError);
+        console.warn(
+          `[DAAM CSV WARNING] ${csvPath} is locked (${code}) AND fallback ${fallbackPath} also failed (${fbCode}). SQLite write succeeded.`
+        );
+      }
+
+      const warning = fallbackWritten
+        ? `CSV mirror ${csvPath} is locked (${code}). Close Excel to resume updating it; wrote full snapshot to ${fallbackPath}.`
+        : `CSV mirror ${csvPath} is locked (${code}) and fallback write to ${fallbackPath} failed. SQLite write succeeded.`;
+
+      return {
+        ok: false,
+        path: csvPath,
+        fallbackPath,
+        fallbackWritten,
+        rowCount: rows.length,
+        warning,
+      };
     }
 
     const message = error instanceof Error ? error.message : String(error);
     const warning = `CSV mirror failed (${message}); SQLite write succeeded.`;
-    console.warn(`[daam-csv-mirror] ${warning}`);
-    return { ok: false, path: csvPath, rowCount: rows.length, warning };
+    console.warn(`[DAAM CSV WARNING] ${warning}`);
+    return { ok: false, path: csvPath, fallbackWritten: false, rowCount: rows.length, warning };
   }
 }

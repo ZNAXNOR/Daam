@@ -11,9 +11,16 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
-const dbPath = path.resolve(process.env.DAAM_LOCAL_DB_PATH ?? path.join(scriptDir, 'daam-trial.db'));
+const localDbDir = path.resolve(process.env.DAAM_LOCAL_DB_DIR ?? scriptDir);
+const dbPath = path.resolve(
+  process.env.DAAM_SQLITE_PATH ??
+    process.env.DAAM_LOCAL_DB_PATH ??
+    path.join(localDbDir, 'daam-trial.db')
+);
 const csvPath = path.resolve(
-  process.env.DAAM_LOCAL_CSV_PATH ?? path.join(scriptDir, 'daam-live-data.csv')
+  process.env.DAAM_CSV_PATH ??
+    process.env.DAAM_LOCAL_CSV_PATH ??
+    path.join(localDbDir, 'daam-live-data.csv')
 );
 const resetMode = process.argv.includes('--reset');
 

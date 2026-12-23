@@ -21,30 +21,46 @@ export const DEFAULT_ENABLED_STORES: readonly string[] = [
 
 export const DEFAULT_ACTIVE_PINCODE = '400710';
 
+function findRepoRoot(startDir: string): string {
+  let dir = path.resolve(startDir);
+  for (let depth = 0; depth < 8; depth += 1) {
+    if (
+      fs.existsSync(path.join(dir, 'pnpm-workspace.yaml')) ||
+      fs.existsSync(path.join(dir, 'local-db', 'seed.mjs'))
+    ) {
+      return dir;
+    }
+    const parent = path.dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+  return path.basename(startDir).toLowerCase() === 'frontend'
+    ? path.resolve(startDir, '..')
+    : path.resolve(startDir);
+}
+
 export function resolveLocalDbDir(): string {
   if (process.env.DAAM_LOCAL_DB_DIR) {
     return path.resolve(process.env.DAAM_LOCAL_DB_DIR);
   }
-  const cwd = process.cwd();
-  const siblingDir = path.resolve(cwd, '..', 'local-db');
-  if (path.basename(cwd).toLowerCase() === 'frontend' || fs.existsSync(siblingDir)) {
-    return siblingDir;
-  }
-  return path.resolve(cwd, 'local-db');
+  return path.join(findRepoRoot(process.cwd()), 'local-db');
 }
 
 export function resolveDbPath(): string {
-  if (process.env.DAAM_LOCAL_DB_PATH) {
-    return path.resolve(process.env.DAAM_LOCAL_DB_PATH);
-  }
-  return path.join(resolveLocalDbDir(), 'daam-trial.db');
+  const configured = process.env.DAAM_SQLITE_PATH || process.env.DAAM_LOCAL_DB_PATH;
+  return configured ? path.resolve(configured) : path.join(resolveLocalDbDir(), 'daam-trial.db');
 }
 
 export function resolveCsvPath(): string {
-  if (process.env.DAAM_LOCAL_CSV_PATH) {
-    return path.resolve(process.env.DAAM_LOCAL_CSV_PATH);
-  }
-  return path.join(resolveLocalDbDir(), 'daam-live-data.csv');
+  const configured = process.env.DAAM_CSV_PATH || process.env.DAAM_LOCAL_CSV_PATH;
+  return configured
+    ? path.resolve(configured)
+    : path.join(resolveLocalDbDir(), 'daam-live-data.csv');
+}
+
+export function resolveFallbackCsvPath(csvPath: string = resolveCsvPath()): string {
+  const parsed = path.parse(path.resolve(csvPath));
+  return path.join(parsed.dir, `${parsed.name}-latest${parsed.ext || '.csv'}`);
 }
 
 const SCHEMA_SQL = `

@@ -1,12 +1,9 @@
 import type {
-	ProductIntelligenceResponse,
 	ProductPayload,
 	RequestedSnapshot,
 	SelfHealSnapshotRequest,
 } from "@daam/contracts";
 import {
-	isProductIntelligenceResponse,
-	normalizeRoutePattern,
 	RequestedSnapshotSchema,
 	SelfHealSnapshotRequestSchema,
 } from "@daam/contracts";
@@ -17,6 +14,11 @@ import {
 	type ExclusionsConfig,
 } from "../src/config/exclusionLoader";
 import { getActiveSelectorVersion, loadSelectors } from "../src/config/selectorLoader";
+import {
+	DAAM_THEME_STORAGE_KEY,
+	normalizeTheme,
+	type DaamTheme,
+} from "../src/config/stores";
 import { AmazonInAdapter } from "../src/adapters/amazonIn";
 import { inspectAmazonPage } from "../src/extractors/amazon";
 import { BatchHarvester } from "../src/harvesting/batchHarvester";
@@ -26,7 +28,15 @@ import {
 	isAmazonListingPage,
 	type PageDiagnostic,
 } from "../src/diagnostics";
-import { Chip, type ChipContext, type ChipState } from "../src/ui/components/Chip";
+import {
+	isLocalProductDetailResponse,
+	type LocalProductDetailResponse,
+} from "../src/api/localApi";
+import {
+	buildWidgetStateFromPayload,
+	InlinePriceWidget,
+	type InlineWidgetState,
+} from "../src/ui/components/InlinePriceWidget";
 import { logger } from "../src/logger";
 import { watchForChanges } from "../src/utils/observer";
 import { sendRuntimeMessage } from "../src/utils/messaging";
@@ -36,7 +46,7 @@ import { DEFAULT_PAGE_QUIET_GRACE_MS, waitForPageQuiet } from "../src/utils/sche
 const CHIP_HOST_ID = "daam-chip-host";
 const PRIMARY_ANCHOR = "#corePriceDisplay_desktop_feature_div";
 const FALLBACK_ANCHORS = ["#corePrice_feature_div", "#apex_desktop", "#title"];
-const ANCHOR_TIMEOUT_MS = 4_000;
+const ANCHOR_TIMEOUT_MS = 6_000;
 const INTELLIGENCE_CACHE_TTL_MS = 15 * 60 * 1000;
 const SELECTOR_DEBUG_KEY = "daam_selector_debug_enabled";
 const MAX_UPLOADED_SNAPSHOT_FINGERPRINTS = 100;
@@ -176,10 +186,50 @@ function getUrlAsin(url: string): string | null {
 	}
 }
 
-async function readCachedIntelligence(
+/**
+ * Amazon.in frequently rewrites `/dp/<ASIN>` to `/dp/<ASIN>?th=1` or `?psc=1`
+ * during hydration; compare canonical product identity instead of raw href.
+ */
+function sameProductRoute(a: string, b: string): boolean {
+	const asinA = getUrlAsin(a);
+	const asinB = getUrlAsin(b);
+	if (asinA && asinB) {
+		return asinA.toUpperCase() === asinB.toUpperCase();
+	}
+	try {
+		const urlA = new URL(a);
+		const urlB = new URL(b);
+		return urlA.origin === urlB.origin && urlA.pathname === urlB.pathname;
+	} catch {
+		return a === b;
+	}
+}
+
+function waitForPdpReadyOrQuiet(signal: AbortSignal, maxWaitMs = 2_500): Promise<void> {
+	return new Promise((resolve) => {
+		if (signal.aborted) {
+			resolve();
+			return;
+		}
+		let finished = false;
+		const finish = (): void => {
+			if (!finished) {
+				finished = true;
+				clearTimeout(timer);
+				signal.removeEventListener("abort", finish);
+				resolve();
+			}
+		};
+		const timer = setTimeout(finish, maxWaitMs);
+		signal.addEventListener("abort", finish, { once: true });
+		void waitForPageQuiet(600, signal).then(finish);
+	});
+}
+
+async function readCachedDetail(
 	productId: string,
-): Promise<ProductIntelligenceResponse | null> {
-	const key = `daam:intel:amazon_in:${productId}`;
+): Promise<LocalProductDetailResponse | null> {
+	const key = `daam:local-detail:${productId}`;
 	try {
 		const cached: unknown = (await browser.storage.session.get(key))[key];
 		const now = Date.now();
@@ -188,48 +238,45 @@ async function readCachedIntelligence(
 			typeof cached.expiresAt === "number" &&
 			cached.expiresAt > now &&
 			cached.expiresAt <= now + INTELLIGENCE_CACHE_TTL_MS &&
-			isProductIntelligenceResponse(cached.data)
+			isLocalProductDetailResponse(cached.data)
 		) {
 			return cached.data;
 		}
 	} catch {
-		logger.dataFetchFailed();
+		return null;
 	}
 	return null;
 }
 
-function cacheIntelligence(productId: string, data: ProductIntelligenceResponse): void {
+function cacheDetail(productId: string, data: LocalProductDetailResponse): void {
 	void browser.storage.session
 		.set({
-			[`daam:intel:amazon_in:${productId}`]: {
+			[`daam:local-detail:${productId}`]: {
 				data,
 				expiresAt: Date.now() + INTELLIGENCE_CACHE_TTL_MS,
 			},
 		})
-		.catch(() => logger.dataFetchFailed());
+		.catch(() => undefined);
 }
 
-function makeCachedPayload(
-	productId: string,
-	intelligence: ProductIntelligenceResponse,
-): ProductPayload {
-	return {
-		platform: "amazon_in",
-		productId,
-		title: "Amazon product",
-		dealPrice: intelligence.stats.currentPrice,
-		currency: "INR",
-		inStock: true,
-		extractionMethod: "dom_selector",
-		timestamp: Date.now(),
-	};
+async function readStoredTheme(): Promise<DaamTheme> {
+	try {
+		const stored = await browser.storage.local.get(DAAM_THEME_STORAGE_KEY);
+		return normalizeTheme(stored[DAAM_THEME_STORAGE_KEY]);
+	} catch {
+		return "light";
+	}
 }
 
 export default defineContentScript({
 	matches: ["*://*.amazon.in/*"],
+	// Inject at document_end rather than document_idle so slow ad/video scripts on Amazon.in
+	// never delay the Daam price widget or PDP ingestion.
+	runAt: "document_end",
 	async main() {
 		const initialPageUrl = location.href;
 		if (isExcludedUrl(initialPageUrl, bundledExclusions)) {
+			console.log("[Daam Sync] Skipped excluded URL:", initialPageUrl);
 			return;
 		}
 		void sendRuntimeMessage({ type: "REFRESH_CONFIG_IF_STALE" }).catch(() => undefined);
@@ -307,6 +354,7 @@ export default defineContentScript({
 				(!isAmazonListingPage(parsedInitialUrl) ||
 					/^\/l(?:\/|$)/i.test(parsedInitialUrl.pathname)));
 		if (!isPdpPage) {
+			console.log("[Daam Sync] Listing/search page detected:", initialPageUrl);
 			if (import.meta.env.DEV) {
 				exclusions = await loadExclusions();
 				if (isExcludedUrl(location.href, exclusions)) {
@@ -426,17 +474,21 @@ export default defineContentScript({
 			});
 			return;
 		}
+		console.log("[Daam Sync] PDP detected:", {
+			asin: initialUrlAsin,
+			url: initialPageUrl,
+		});
 		const initialRequestId = initialUrlAsin ? `${crypto.randomUUID()}-url` : null;
+		const initialThemePromise = readStoredTheme();
 		const initialCachedPromise = initialUrlAsin
-			? readCachedIntelligence(initialUrlAsin)
+			? readCachedDetail(initialUrlAsin)
 			: Promise.resolve(null);
-		const initialIntelligencePromise: Promise<unknown> | null =
+		const initialDetailPromise: Promise<unknown> | null =
 			initialUrlAsin && initialRequestId
 				? initialCachedPromise
 						.then(() =>
 							sendRuntimeMessage<unknown>({
-								type: "FETCH_PRODUCT_INTELLIGENCE",
-								platform: "amazon_in",
+								type: "FETCH_LOCAL_PRODUCT_DETAIL",
 								productId: initialUrlAsin,
 								requestId: initialRequestId,
 							}),
@@ -477,13 +529,17 @@ export default defineContentScript({
 		});
 		const disposePdpSelectorDebug = configureSelectorDebug(carouselHarvester);
 
-		let chip: Chip | null = null;
+		let widget: InlinePriceWidget | null = null;
 		let chipHost: HTMLElement | null = null;
-		let retryCurrent = () => undefined;
 		let requestSequence = 0;
 		let activeRequestId: string | null = initialRequestId;
 		let initialRequestClaimed = false;
-		let currentState: ChipState | null = null;
+		let currentState: InlineWidgetState = buildWidgetStateFromPayload(
+			initialUrlAsin,
+			null,
+			null,
+			"loading",
+		);
 		let lastFingerprint: string | null = null;
 		let mountFailureLogged = false;
 		let hydrationRetryAttemptedUrl: string | null = null;
@@ -491,6 +547,7 @@ export default defineContentScript({
 		let hydrationRetryTimer: ReturnType<typeof setTimeout> | null = null;
 		let hydrationRetryPoll: ReturnType<typeof setInterval> | null = null;
 		let finishHydrationRetry: ((shouldRetry: boolean) => void) | null = null;
+		let currentTheme: DaamTheme = await initialThemePromise;
 
 		const cancelHydrationRetry = (): void => {
 			finishHydrationRetry?.(false);
@@ -515,25 +572,14 @@ export default defineContentScript({
 					resolve(shouldRetry);
 				};
 				finishHydrationRetry = finish;
-				hydrationRetryTimer = setTimeout(() => finish(location.href === url), 1_500);
+				hydrationRetryTimer = setTimeout(() => finish(sameProductRoute(location.href, url)), 1_500);
 				hydrationRetryPoll = setInterval(() => {
-					if (location.href !== url) {
+					if (!sameProductRoute(location.href, url)) {
 						finish(false);
 					}
 				}, 100);
 			});
 
-		const makeContext = (
-			productId: string | null,
-			extractedPayload: ProductPayload | null = null,
-		): ChipContext & { extractedPayload: ProductPayload | null } => ({
-			platform: "amazon_in",
-			productId,
-			extractedPayload,
-			pageUrl: location.href,
-			errorCode: "UNKNOWN",
-			selectorVersion,
-		});
 		const inspectPage = async () => {
 			try {
 				const inspection = await inspectAmazonPage(selectors);
@@ -548,73 +594,36 @@ export default defineContentScript({
 				throw error;
 			}
 		};
-		const setState = (state: ChipState) => {
+		const setWidgetState = (state: InlineWidgetState) => {
 			currentState = state;
-			chip?.setState(state);
-		};
-		const setError = (
-			productId: string | null,
-			errorCode: string,
-			reason: string,
-			payload: ProductPayload | null = null,
-		) => {
-			setState({
-				status: "error",
-				context: makeContext(productId, payload),
-				errorCode,
-				reason,
-			});
+			widget?.setState(state);
 		};
 
-		const renderIntelligence = (
-			payload: ProductPayload,
-			intelligence: ProductIntelligenceResponse,
-		): void => {
-			const validPoints = intelligence.history.filter(
-				(point) => Number.isFinite(point.effectivePrice) && point.effectivePrice > 0,
-			);
-			if (validPoints.length >= 2) {
-				setState({
-					status: "ready",
-					context: makeContext(payload.productId, payload),
-					payload,
-					intelligence,
-				});
-			} else {
-				setState({
-					status: "tracking",
-					context: makeContext(payload.productId, payload),
-					payload,
-				});
-			}
-		};
-
-		if (initialUrlAsin && initialRequestId && initialIntelligencePromise) {
+		if (initialUrlAsin && initialRequestId && initialDetailPromise) {
 			void initialCachedPromise.then((cached) => {
 				if (
 					cached &&
-					location.href === initialPageUrl &&
+					sameProductRoute(location.href, initialPageUrl) &&
 					activeRequestId === initialRequestId
 				) {
-					renderIntelligence(makeCachedPayload(initialUrlAsin, cached), cached);
+					setWidgetState(
+						buildWidgetStateFromPayload(initialUrlAsin, cached, null, "cached"),
+					);
 				}
 			});
-			void initialIntelligencePromise.then((result) => {
+			void initialDetailPromise.then((result) => {
 				if (
-					isProductIntelligenceResponse(result) &&
-					location.href === initialPageUrl &&
+					isLocalProductDetailResponse(result) &&
+					sameProductRoute(location.href, initialPageUrl) &&
 					activeRequestId === initialRequestId
 				) {
-					renderIntelligence(makeCachedPayload(initialUrlAsin, result), result);
-					cacheIntelligence(initialUrlAsin, result);
+					setWidgetState(
+						buildWidgetStateFromPayload(initialUrlAsin, result, null, "sqlite"),
+					);
+					cacheDetail(initialUrlAsin, result);
 				}
 			});
 		}
-
-		currentState = {
-			status: "loading",
-			context: makeContext(initialUrlAsin),
-		};
 
 		const classifyPage = async (): Promise<PageDiagnostic> => {
 			if (isExcludedUrl(location.href, exclusions)) {
@@ -721,46 +730,48 @@ export default defineContentScript({
 				urlAsin === initialUrlAsin
 					? initialCachedPromise
 					: urlAsin
-						? readCachedIntelligence(urlAsin)
+						? readCachedDetail(urlAsin)
 						: Promise.resolve(null);
 			if (urlAsin && urlAsin === initialUrlAsin && initialRequestId) {
 				void earlyCachedPromise.then((cached) => {
 					if (
 						cached &&
-						location.href === pageUrl &&
+						sameProductRoute(location.href, pageUrl) &&
 						activeRequestId === initialRequestId
 					) {
-						renderIntelligence(makeCachedPayload(urlAsin, cached), cached);
+						setWidgetState(
+							buildWidgetStateFromPayload(urlAsin, cached, null, "cached"),
+						);
 					}
 				});
 			}
-			if (hydrationRetryAttemptedUrl !== pageUrl) {
+			if (hydrationRetryAttemptedUrl && !sameProductRoute(hydrationRetryAttemptedUrl, pageUrl)) {
 				hydrationRetryAttemptedUrl = null;
 			}
 			const inspectionPromise = inspectPage();
 			let inspection = await inspectionPromise;
-			if (location.href !== pageUrl) {
+			if (!sameProductRoute(location.href, pageUrl)) {
 				return;
 			}
 			if (
 				inspection.status === "unavailable" &&
 				document.querySelector("#dp-container, input#ASIN")
 			) {
-				if (hydrationRetryUrl === pageUrl) {
+				if (hydrationRetryUrl && sameProductRoute(hydrationRetryUrl, pageUrl)) {
 					return;
 				}
-				if (hydrationRetryAttemptedUrl !== pageUrl) {
+				if (!hydrationRetryAttemptedUrl || !sameProductRoute(hydrationRetryAttemptedUrl, pageUrl)) {
 					hydrationRetryAttemptedUrl = pageUrl;
 					if (!(await waitForHydrationRetry(pageUrl))) {
 						return;
 					}
 					inspection = await inspectPage();
-					if (location.href !== pageUrl) {
+					if (!sameProductRoute(location.href, pageUrl)) {
 						return;
 					}
 				}
 			}
-			if (inspection.status === "ready" && hydrationRetryUrl === pageUrl) {
+			if (inspection.status === "ready" && hydrationRetryUrl && sameProductRoute(hydrationRetryUrl, pageUrl)) {
 				cancelHydrationRetry();
 			}
 			if (inspection.status === "ready") {
@@ -795,16 +806,15 @@ export default defineContentScript({
 				productId === initialUrlAsin
 					? earlyCachedPromise
 					: productId
-						? readCachedIntelligence(productId)
+						? readCachedDetail(productId)
 						: Promise.resolve(null);
-			const intelligencePromise: Promise<unknown> | null = useInitialRequest
-				? initialIntelligencePromise
+			const detailPromise: Promise<unknown> | null = useInitialRequest
+				? initialDetailPromise
 				: productId
 					? cachedPromise
 							.then(() =>
 								sendRuntimeMessage<unknown>({
-									type: "FETCH_PRODUCT_INTELLIGENCE",
-									platform: "amazon_in",
+									type: "FETCH_LOCAL_PRODUCT_DETAIL",
 									productId,
 									requestId,
 								}),
@@ -813,144 +823,124 @@ export default defineContentScript({
 					: null;
 
 			if (inspection.status === "unavailable") {
-				setState({
-					status: "loading",
-					context: makeContext(productId),
+				console.log("[Daam Sync] PDP extraction unavailable (skipping INGEST):", {
+					productId,
+					errorCode: inspection.errorCode,
+					reason: inspection.reason,
+					url: pageUrl,
 				});
-				const cachedIntelligence = await cachedPromise;
-				if (activeRequestId !== requestId || location.href !== pageUrl) {
+				const cachedDetail = await cachedPromise;
+				if (activeRequestId !== requestId || !sameProductRoute(location.href, pageUrl)) {
 					return;
 				}
-				if (cachedIntelligence && productId) {
-					renderIntelligence(
-						makeCachedPayload(productId, cachedIntelligence),
-						cachedIntelligence,
+				if (cachedDetail && productId) {
+					setWidgetState(
+						buildWidgetStateFromPayload(productId, cachedDetail, null, "cached"),
 					);
 				}
-				const result = await intelligencePromise;
-				if (activeRequestId !== requestId || location.href !== pageUrl) {
+				const result = await detailPromise;
+				if (activeRequestId !== requestId || !sameProductRoute(location.href, pageUrl)) {
 					return;
 				}
-				if (isProductIntelligenceResponse(result) && productId) {
-					const payload = makeCachedPayload(productId, result);
-					renderIntelligence(payload, result);
-					cacheIntelligence(productId, result);
+				if (isLocalProductDetailResponse(result) && productId) {
+					setWidgetState(buildWidgetStateFromPayload(productId, result, null, "sqlite"));
+					cacheDetail(productId, result);
 					return;
 				}
-				if (cachedIntelligence) {
+				if (cachedDetail) {
 					return;
 				}
-				setState({
-					status: "unavailable",
-					context: {
-						...makeContext(productId),
-						errorCode: inspection.errorCode,
-					},
-					reason: inspection.reason,
-					errorCode: inspection.errorCode,
-				});
+				setWidgetState(buildWidgetStateFromPayload(productId, null, null, inspection.errorCode));
 				return;
 			}
 
 			const payload: ProductPayload = inspection.payload;
+			console.log("[Daam Sync] Sending INGEST to background:", {
+				productId: payload.productId,
+				title: payload.title.slice(0, 80),
+				dealPrice: payload.dealPrice,
+				mrp: payload.mrp,
+				inStock: payload.inStock,
+				url: pageUrl,
+			});
 			const ingestionPromise = sendRuntimeMessage<unknown>({
 				type: "INGEST",
 				payload,
+				productUrl: pageUrl,
 			})
-				.then((response) => ({
-					success: isRecord(response) && response.success === true,
-					response,
-				}))
-				.catch(() => ({ success: false, response: null }));
+				.then((response) => {
+					console.log("[Daam Sync] INGEST response:", response);
+					return {
+						success: isRecord(response) && response.success === true,
+						action:
+							isRecord(response) && typeof response.action === "string"
+								? response.action
+								: undefined,
+					};
+				})
+				.catch((error: unknown) => {
+					console.warn("[Daam Sync] INGEST message failed:", error);
+					return { success: false, action: undefined };
+				});
 
-			if (!intelligencePromise && productId !== payload.productId) {
-				setState({
-					status: "loading",
-					context: makeContext(payload.productId, payload),
-				});
-			}
-			const cachedIntelligence = await cachedPromise;
-			if (activeRequestId !== requestId || location.href !== pageUrl) {
+			const cachedDetail = await cachedPromise;
+			if (activeRequestId !== requestId || !sameProductRoute(location.href, pageUrl)) {
 				return;
 			}
-			if (cachedIntelligence) {
-				renderIntelligence(payload, cachedIntelligence);
-			} else {
-				setState({
-					status: "loading",
-					context: makeContext(payload.productId, payload),
-				});
-			}
-			const result = await intelligencePromise;
-			if (activeRequestId !== requestId || location.href !== pageUrl) {
-				return;
-			}
-			if (isProductIntelligenceResponse(result)) {
-				renderIntelligence(payload, result);
-				cacheIntelligence(productId ?? payload.productId, result);
-				void ingestionPromise.then(async (ingestion) => {
-					if (
-						!ingestion.success ||
-						payload.dealPrice === result.stats.currentPrice ||
-						activeRequestId !== requestId ||
-						location.href !== pageUrl
-					) {
-						return;
-					}
-					const refreshed = await sendRuntimeMessage<unknown>({
-						type: "FETCH_PRODUCT_INTELLIGENCE",
-						platform: "amazon_in",
-						productId: payload.productId,
-						requestId: `${crypto.randomUUID()}-refresh`,
-					}).catch(() => null);
-					if (
-						isProductIntelligenceResponse(refreshed) &&
-						activeRequestId === requestId &&
-						location.href === pageUrl
-					) {
-						renderIntelligence(payload, refreshed);
-						cacheIntelligence(productId ?? payload.productId, refreshed);
-					}
-				});
-				return;
-			}
-			if (cachedIntelligence) {
-				return;
-			}
-			if (result === null) {
-				const ingestion = await ingestionPromise;
-				if (activeRequestId !== requestId || location.href !== pageUrl) {
-					return;
-				}
-				if (ingestion.success) {
-					setState({
-						status: "tracking",
-						context: makeContext(payload.productId, payload),
-						payload,
-					});
-					return;
-				}
-				setError(
-					payload.productId,
-					"INGEST_FAILED",
-					"The product data could not be sent to Daam.",
-					payload,
+			if (cachedDetail) {
+				setWidgetState(
+					buildWidgetStateFromPayload(payload.productId, cachedDetail, payload, "cached"),
 				);
+			}
+			const result = await detailPromise;
+			if (activeRequestId !== requestId || !sameProductRoute(location.href, pageUrl)) {
 				return;
 			}
-			const reason =
-				isRecord(result) && typeof result.reason === "string"
-					? result.reason
-					: "Price history could not be fetched.";
-			const errorCode =
-				isRecord(result) && typeof result.errorCode === "string"
-					? result.errorCode
-					: "PRODUCT_FETCH_FAILED";
-			setError(payload.productId, errorCode, reason, payload);
-		};
+			const localDetail = isLocalProductDetailResponse(result) ? result : null;
+			if (localDetail) {
+				setWidgetState(
+					buildWidgetStateFromPayload(payload.productId, localDetail, payload, "sqlite"),
+				);
+				cacheDetail(productId ?? payload.productId, localDetail);
+			} else if (!cachedDetail) {
+				setWidgetState(
+					buildWidgetStateFromPayload(payload.productId, null, payload, "tracking"),
+				);
+			}
 
-		retryCurrent = () => {
-			void runExtraction(true);
+			// Refresh once after ingest if the product is newly inserted or price changed.
+			void ingestionPromise.then(async (ingestion) => {
+				if (
+					!ingestion.success ||
+					activeRequestId !== requestId ||
+					!sameProductRoute(location.href, pageUrl)
+				) {
+					return;
+				}
+				const shouldRefresh =
+					!localDetail ||
+					ingestion.action === "INSERTED_NEW" ||
+					ingestion.action === "INSERTED_PRICE_CHANGE" ||
+					localDetail.product.current_price !== payload.dealPrice;
+				if (!shouldRefresh) {
+					return;
+				}
+				const refreshed = await sendRuntimeMessage<unknown>({
+					type: "FETCH_LOCAL_PRODUCT_DETAIL",
+					productId: payload.productId,
+					requestId: `${crypto.randomUUID()}-refresh`,
+				}).catch(() => null);
+				if (
+					isLocalProductDetailResponse(refreshed) &&
+					activeRequestId === requestId &&
+					sameProductRoute(location.href, pageUrl)
+				) {
+					setWidgetState(
+						buildWidgetStateFromPayload(payload.productId, refreshed, payload, "synced"),
+					);
+					cacheDetail(productId ?? payload.productId, refreshed);
+				}
+			});
 		};
 
 		browser.runtime.onMessage.addListener((message: unknown) => {
@@ -980,9 +970,11 @@ export default defineContentScript({
 			host = document.createElement("div");
 			host.id = CHIP_HOST_ID;
 			host.dataset.daamUi = "true";
-			host.style.cssText = "display:block;width:fit-content;margin:6px 0;";
+			// Reserve 32px vertical space immediately for zero CLS below Amazon's price block.
+			host.style.cssText =
+				"display:block;min-height:32px;width:fit-content;margin:10px 0 8px;position:relative;z-index:1000;";
 			if (anchor.parentElement) {
-				anchor.parentElement.insertBefore(host, anchor);
+				anchor.insertAdjacentElement("afterend", host);
 			} else {
 				anchor.append(host);
 			}
@@ -991,32 +983,46 @@ export default defineContentScript({
 		host.style.display = "block";
 		chipHost = host;
 		const shadowRoot = host.shadowRoot ?? host.attachShadow({ mode: "open" });
-		chip = new Chip(
-			shadowRoot,
-			currentState ?? { status: "loading", context: makeContext(initialUrlAsin) },
-			() => retryCurrent(),
-		);
+		widget = new InlinePriceWidget(shadowRoot, currentState, currentTheme);
 
-		// Backseat Write Lane: defer full PDP DOM scrape, POST /api/v1/ingest, and carousel harvesting.
+		const themeChangeListener = (
+			changes: Record<string, { newValue?: unknown }>,
+			areaName: string,
+		): void => {
+			if (areaName !== "local" || !changes[DAAM_THEME_STORAGE_KEY]) {
+				return;
+			}
+			currentTheme = normalizeTheme(changes[DAAM_THEME_STORAGE_KEY].newValue);
+			widget?.setTheme(currentTheme);
+		};
+		browser.storage.onChanged.addListener(themeChangeListener);
+
+		// Start PDP scrape & POST /api/products/ingest promptly (capped at 2.5s so slow ad
+		// pixels delaying window.load never block capture). Carousels stay behind full quiet.
+		void waitForPdpReadyOrQuiet(pdpAbortController.signal, 2_500).then(() => {
+			if (pdpAbortController.signal.aborted) {
+				return;
+			}
+			void runExtraction(true);
+		});
 		void waitForPageQuiet(DEFAULT_PAGE_QUIET_GRACE_MS, pdpAbortController.signal).then(() => {
 			if (pdpAbortController.signal.aborted) {
 				return;
 			}
 			carouselHarvester.start();
-			void runExtraction(true);
 		});
 		const pageObserver = watchForChanges(() => {
 			if (chipHost && !chipHost.isConnected) {
 				void waitForAnchor().then((nextAnchor) => {
 					if (!nextAnchor || !chipHost) {
-						if (!mountFailureLogged) {
+						if (!mountFailureLogged && import.meta.env.DEV) {
 							logger.chipMountFailed();
 							mountFailureLogged = true;
 						}
 						return;
 					}
 					if (nextAnchor.parentElement) {
-						nextAnchor.parentElement.insertBefore(chipHost, nextAnchor);
+						nextAnchor.insertAdjacentElement("afterend", chipHost);
 					} else {
 						nextAnchor.append(chipHost);
 					}
@@ -1051,6 +1057,7 @@ export default defineContentScript({
 			cancelHydrationRetry();
 			pdpAbortController.abort();
 			pageObserver.disconnect();
+			browser.storage.onChanged.removeListener(themeChangeListener);
 			window.removeEventListener("popstate", handleNavigation);
 			window.removeEventListener("hashchange", handleNavigation);
 			window.removeEventListener("pageshow", handlePageShow);
@@ -1059,8 +1066,8 @@ export default defineContentScript({
 			disposePdpSelectorDebug();
 			disposePdpHotkey();
 			snapshotTracker?.dispose();
-			chip?.destroy();
-			chip = null;
+			widget?.destroy();
+			widget = null;
 			carouselHarvester.teardown();
 		};
 		window.addEventListener("popstate", handleNavigation);

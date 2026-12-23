@@ -23,7 +23,21 @@ function queryFirst(root: Element, selectors: string[]): Element | null {
 	return null;
 }
 
+function readCardBrand(root: Element): string | null {
+	const candidate = queryFirst(root, [
+		'[data-cy="title-recipe"] h2.a-size-mini span',
+		'[data-cy="title-recipe"] h2.a-size-mini',
+		"h2.a-size-mini span",
+	]);
+	const brand = candidate?.textContent?.replace(/\s+/g, " ").trim() ?? "";
+	if (!brand || brand.length > 40 || brand.split(" ").length > 4) {
+		return null;
+	}
+	return brand;
+}
+
 function readCardTitle(root: Element, selectors: string[]): string | null {
+	const brand = readCardBrand(root);
 	for (const selector of selectors) {
 		const candidate = queryFirst(root, [selector]);
 		const title =
@@ -32,9 +46,21 @@ function readCardTitle(root: Element, selectors: string[]): string | null {
 			candidate?.textContent?.trim() ||
 			candidate?.querySelector("img[alt]")?.getAttribute("alt") ||
 			null;
-		const normalized = title?.replace(/\s+/g, " ").trim().slice(0, 300) ?? "";
-		if (normalized) {
-			return normalized;
+		const cleaned =
+			title
+				?.replace(/^Sponsored\s+Ad\s*-\s*/i, "")
+				.replace(/\s+/g, " ")
+				.trim() ?? "";
+		if (cleaned) {
+			// Amazon.in splits the brand subheading (`h2.a-size-mini`) from the product
+			// link (`a h2 span`), so prepend the brand when missing for cross-store matching.
+			const withBrand =
+				brand &&
+				cleaned.toLowerCase() !== brand.toLowerCase() &&
+				!cleaned.toLowerCase().includes(brand.toLowerCase())
+					? `${brand} ${cleaned}`
+					: cleaned;
+			return withBrand.slice(0, 300);
 		}
 	}
 	return null;

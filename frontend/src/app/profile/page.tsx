@@ -37,6 +37,7 @@ export default function ProfilePage() {
     profileQrSvg,
     downloadProfileQr,
     copyProfileQrText,
+    catalogProducts,
     cartStats,
     wishlist,
     toggleWishlist,
@@ -67,10 +68,10 @@ export default function ProfilePage() {
   const backLabel = previousRoute === '/results' ? 'Back to Search Results' : 'Back to Home';
   const activeAccent = DAAM_ACCENT_PALETTE[profile.accentIndex] || DAAM_ACCENT_PALETTE[0];
 
-  const savedProducts = useMemo(
-    () => productsData.filter((p) => wishlist.has(p.id)),
-    [wishlist],
-  );
+  const savedProducts = useMemo(() => {
+    const source = catalogProducts.length ? catalogProducts : productsData;
+    return source.filter((p) => wishlist.has(p.id));
+  }, [catalogProducts, wishlist]);
 
   const toggleEdit = () => {
     if (!isEditing) {

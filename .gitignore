@@ -157,7 +157,15 @@ web-ext.config.ts
 # Local development extraction snapshots
 .debug-snapshots/
 
-# Local SQLite WAL/SHM sidecar & temp mirror files
+# Local SQLite database, CSV mirror, WAL/SHM sidecar & temp files
+local-db/*.db
 local-db/*.db-wal
 local-db/*.db-shm
+local-db/*.csv
 local-db/*.tmp
+
+# Extension & local env build artifacts
+apps/extension/.output/
+.next/
+.wxt/
+.env*.local

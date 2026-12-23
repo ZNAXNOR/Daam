@@ -1,7 +1,7 @@
 'use client';
 
 import React, { useMemo, useRef } from 'react';
-import { categories, productsData, retailersConfig } from '@/lib/api';
+import { categories, retailersConfig } from '@/lib/api';
 import { POPULAR_SEARCH_CHIPS } from '@/lib/config';
 import { formatINR, normaliseSearchText, productMatchesCategory, productSearchHaystack } from '@/lib/format';
 import { useDaam } from '@/context/DaamContext';
@@ -38,6 +38,7 @@ export default function HomePage() {
     activeSearchQuery,
     setActiveSearchQuery,
     executeSearch,
+    catalogProducts,
   } = useDaam();
 
   const heroFormRef = useRef<HTMLFormElement>(null);
@@ -51,14 +52,14 @@ export default function HomePage() {
   const suggestions = useMemo(() => {
     if (!trimmedQuery) return [];
     const q = normaliseSearchText(trimmedQuery);
-    return productsData
+    return catalogProducts
       .filter(
         (p) =>
           productMatchesCategory(p, activeShoppingCategory, retailersConfig) &&
           productSearchHaystack(p).includes(q),
       )
       .slice(0, 5);
-  }, [activeShoppingCategory, trimmedQuery]);
+  }, [activeShoppingCategory, catalogProducts, trimmedQuery]);
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
