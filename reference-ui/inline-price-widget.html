@@ -1,0 +1,1753 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Daam — Inline Price Widget &amp; Popover (Prototype)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Playfair+Display:wght@600&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+    /* =====================================================================
+       TOKENS — Daam Monochrome Liquid-Glass Design System
+       Matched to feat/frontend-nextjs/src/app/globals.css
+       WXT Shadow DOM note: scope these under `:host` and
+       `:host([data-daam-theme="dark"])` inside Shadow DOM (mode: 'open')
+       so Amazon.in / Flipkart host stylesheets never leak in.
+       ===================================================================== */
+    .daam-scope {
+      --daam-glass-surface: rgba(255, 255, 255, 0.88);
+      --daam-glass-surface-strong: rgba(255, 255, 255, 0.97);
+      --daam-popover-surface: rgba(255, 255, 255, 0.985);
+      --daam-glass-subtle: rgba(239, 241, 244, 0.88);
+      --daam-glass-active: #ffffff;
+      --daam-glass-border: rgba(255, 255, 255, 0.96);
+      --daam-border-hairline: rgba(20, 24, 32, 0.085);
+      --daam-border-strong: rgba(20, 24, 32, 0.17);
+      --daam-active-box-border: rgba(20, 24, 32, 0.28);
+      --daam-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.96),
+        inset 0 -1px 0 rgba(20, 24, 32, 0.025);
+      --daam-ink-primary: #15171c;
+      --daam-ink-secondary: #555c67;
+      --daam-ink-muted: #7c838e;
+      --daam-btn-primary-bg: #111318;
+      --daam-btn-primary-fg: #ffffff;
+      --daam-btn-secondary-bg: rgba(255, 255, 255, 0.88);
+      --daam-btn-secondary-fg: #15171c;
+      --daam-chart-stroke: #15171c;
+      --daam-chart-fill-top: rgba(21, 23, 28, 0.12);
+      --daam-chart-fill-bottom: rgba(21, 23, 28, 0);
+      --daam-chart-grid: rgba(20, 24, 32, 0.085);
+      --daam-shadow-glass: 0 8px 26px -14px rgba(17, 24, 39, 0.19),
+        0 2px 6px rgba(17, 24, 39, 0.045),
+        0 0 0 1px rgba(17, 24, 39, 0.035);
+      --daam-shadow-glass-hover: 0 13px 30px -14px rgba(17, 24, 39, 0.22),
+        0 3px 9px rgba(17, 24, 39, 0.06),
+        0 0 0 1px rgba(17, 24, 39, 0.055);
+      --daam-shadow-modal: 0 24px 64px -22px rgba(17, 24, 39, 0.25),
+        0 5px 16px rgba(17, 24, 39, 0.075),
+        0 0 0 1px rgba(17, 24, 39, 0.05);
+      --daam-focus-ring: rgba(20, 24, 32, 0.1);
+      --daam-blur-surface: blur(12px) saturate(125%);
+      --daam-blur-strong: blur(16px) saturate(135%);
+      --daam-blur-subtle: blur(8px) saturate(120%);
+      --daam-font-display: "Playfair Display", Georgia, "Times New Roman", serif;
+      --daam-font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+        Roboto, sans-serif;
+      --daam-radius-pill: 9999px;
+      --daam-radius-popover: 20px;
+      --daam-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+      --daam-ease-popover: cubic-bezier(0.16, 1, 0.3, 1);
+    }
+
+    .daam-scope[data-daam-theme="dark"] {
+      color-scheme: dark;
+      --daam-glass-surface: rgba(22, 23, 27, 0.68);
+      --daam-glass-surface-strong: rgba(26, 27, 32, 0.92);
+      --daam-popover-surface: rgba(22, 23, 28, 0.985);
+      --daam-glass-subtle: rgba(34, 35, 41, 0.62);
+      --daam-glass-active: rgba(42, 44, 52, 0.92);
+      --daam-glass-border: rgba(255, 255, 255, 0.11);
+      --daam-border-hairline: rgba(255, 255, 255, 0.09);
+      --daam-border-strong: rgba(255, 255, 255, 0.18);
+      --daam-active-box-border: rgba(255, 255, 255, 0.3);
+      --daam-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      --daam-ink-primary: #f5f6f8;
+      --daam-ink-secondary: #a1a5b2;
+      --daam-ink-muted: #6c707d;
+      --daam-btn-primary-bg: #f5f6f8;
+      --daam-btn-primary-fg: #09090b;
+      --daam-btn-secondary-bg: rgba(28, 29, 34, 0.78);
+      --daam-btn-secondary-fg: #f5f6f8;
+      --daam-chart-stroke: #f5f6f8;
+      --daam-chart-fill-top: rgba(245, 246, 248, 0.14);
+      --daam-chart-fill-bottom: rgba(245, 246, 248, 0);
+      --daam-chart-grid: rgba(255, 255, 255, 0.08);
+      --daam-shadow-glass: 0 14px 40px -8px rgba(0, 0, 0, 0.48),
+        0 2px 8px rgba(0, 0, 0, 0.24);
+      --daam-shadow-glass-hover: 0 22px 54px -10px rgba(0, 0, 0, 0.64),
+        0 4px 14px rgba(0, 0, 0, 0.32);
+      --daam-shadow-modal: 0 32px 90px -12px rgba(0, 0, 0, 0.78),
+        0 4px 18px rgba(0, 0, 0, 0.36);
+      --daam-focus-ring: rgba(255, 255, 255, 0.14);
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+        Roboto, sans-serif;
+      background: #f4f5f7;
+      color: #15171c;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px 16px 100px;
+    }
+
+    /* Preview-only control bar (omit in production WXT content script) */
+    .preview-bar {
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      justify-content: center;
+      gap: 10px;
+      padding: 7px 12px;
+      margin-bottom: 24px;
+      max-width: 780px;
+      border-radius: 9999px;
+      background: rgba(255, 255, 255, 0.88);
+      border: 1px solid rgba(20, 24, 32, 0.085);
+      box-shadow: 0 8px 26px -14px rgba(17, 24, 39, 0.16),
+        inset 0 1px 0 rgba(255, 255, 255, 0.96);
+      -webkit-backdrop-filter: blur(12px) saturate(125%);
+      backdrop-filter: blur(12px) saturate(125%);
+      font-size: 11px;
+      color: #555c67;
+    }
+
+    .preview-group {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .preview-divider {
+      width: 1px;
+      height: 18px;
+      background: rgba(20, 24, 32, 0.1);
+    }
+
+    .preview-label {
+      font-weight: 600;
+      color: #7c838e;
+      text-transform: uppercase;
+      letter-spacing: 0.04em;
+      font-size: 10px;
+    }
+
+    .preview-seg {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: 9999px;
+      background: rgba(20, 24, 32, 0.055);
+      border: 1px solid rgba(20, 24, 32, 0.06);
+    }
+
+    .preview-btn {
+      border: 0;
+      background: transparent;
+      color: #555c67;
+      font-family: inherit;
+      font-size: 11px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: 9999px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background-color 150ms ease, color 150ms ease,
+        box-shadow 150ms ease;
+    }
+
+    .preview-btn:hover {
+      color: #15171c;
+    }
+
+    .preview-btn[aria-pressed="true"] {
+      background: #ffffff;
+      color: #15171c;
+      font-weight: 600;
+      box-shadow: 0 1px 4px rgba(17, 24, 39, 0.1);
+    }
+
+    /* Simulated Host Page: Amazon.in Product Price Block */
+    .amz-page {
+      width: 100%;
+      max-width: 720px;
+      background: #ffffff;
+      border: 1px solid #d5d9d9;
+      border-radius: 14px;
+      padding: 22px 26px 28px;
+      box-shadow: 0 16px 40px -28px rgba(15, 17, 17, 0.25);
+      color: #0f1111;
+      font-family: "Amazon Ember", Arial, "Segoe UI", sans-serif;
+    }
+
+    .amz-crumb {
+      font-size: 11.5px;
+      color: #565959;
+      margin-bottom: 14px;
+      display: flex;
+      flex-wrap: wrap;
+      align-items: center;
+      gap: 6px;
+    }
+
+    .amz-crumb-host {
+      font-weight: 700;
+      color: #232f3e;
+      letter-spacing: -0.01em;
+    }
+
+    .amz-store-link {
+      font-size: 12.5px;
+      color: #007185;
+      text-decoration: none;
+      display: inline-block;
+      margin-bottom: 3px;
+    }
+
+    .amz-title {
+      font-size: 21px;
+      font-weight: 500;
+      line-height: 1.3;
+      color: #0f1111;
+      margin: 0 0 6px;
+    }
+
+    .amz-rating-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12.5px;
+      color: #007185;
+      padding-bottom: 12px;
+      border-bottom: 1px solid #e7e7e7;
+    }
+
+    .amz-stars {
+      color: #de7921;
+      letter-spacing: 1px;
+      font-size: 13px;
+    }
+
+    .amz-price-block {
+      padding: 14px 0 6px;
+    }
+
+    .amz-price-line {
+      display: flex;
+      align-items: flex-start;
+      gap: 8px;
+      line-height: 1;
+    }
+
+    .amz-discount {
+      font-size: 26px;
+      font-weight: 300;
+      color: #cc0c39;
+      letter-spacing: -0.02em;
+    }
+
+    .amz-price {
+      display: inline-flex;
+      align-items: flex-start;
+      color: #0f1111;
+    }
+
+    .amz-symbol {
+      font-size: 13px;
+      font-weight: 500;
+      margin-top: 3px;
+      margin-right: 1px;
+    }
+
+    .amz-whole {
+      font-size: 28px;
+      font-weight: 500;
+      letter-spacing: -0.02em;
+    }
+
+    .amz-mrp-line {
+      font-size: 12px;
+      color: #565959;
+      margin-top: 6px;
+    }
+
+    .amz-mrp-strike {
+      text-decoration: line-through;
+    }
+
+    .amz-tax-note {
+      font-size: 12px;
+      color: #0f1111;
+      margin-top: 3px;
+    }
+
+    /* Daam Shadow DOM Mount Anchor (reserves 32px height -> zero CLS) */
+    .daam-mount {
+      position: relative;
+      min-height: 32px;
+      margin: 12px 0 10px;
+      font-family: var(--daam-font-ui);
+      color: var(--daam-ink-primary);
+      z-index: 20;
+    }
+
+    /* Layer 1: Compact Monochrome Inline Pill */
+    .daam-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      height: 32px;
+      padding: 0 11px 0 8px;
+      border-radius: var(--daam-radius-pill);
+      border: 1px solid var(--daam-border-hairline);
+      background: var(--daam-glass-surface);
+      color: var(--daam-ink-primary);
+      font-family: var(--daam-font-ui);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      cursor: pointer;
+      box-shadow: var(--daam-shadow-glass), var(--daam-specular-top);
+      -webkit-backdrop-filter: var(--daam-blur-surface);
+      backdrop-filter: var(--daam-blur-surface);
+      transition: transform 170ms var(--daam-ease-spring),
+        border-color 160ms ease, box-shadow 170ms ease,
+        background-color 180ms ease, color 180ms ease;
+    }
+
+    .daam-pill:hover {
+      border-color: var(--daam-border-strong);
+      box-shadow: var(--daam-shadow-glass-hover), var(--daam-specular-top);
+      transform: translateY(-1px);
+    }
+
+    .daam-pill:active {
+      transform: scale(0.98);
+    }
+
+    .daam-pill:focus-visible,
+    .daam-range-btn:focus-visible,
+    .daam-store-row:focus-visible,
+    .daam-visit-btn:focus-visible,
+    .daam-report-link:focus-visible {
+      outline: none;
+      box-shadow: 0 0 0 3px var(--daam-focus-ring);
+    }
+
+    .daam-pill-mark {
+      width: 19px;
+      height: 19px;
+      border-radius: var(--daam-radius-pill);
+      background: var(--daam-btn-primary-bg);
+      color: var(--daam-btn-primary-fg);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      flex-shrink: 0;
+    }
+
+    .daam-pill-mark svg {
+      width: 13px;
+      height: 13px;
+      display: block;
+    }
+
+    .daam-pill-text {
+      white-space: nowrap;
+      letter-spacing: -0.005em;
+    }
+
+    .daam-pill[data-state="silent"] .daam-pill-text {
+      color: var(--daam-ink-secondary);
+    }
+
+    .daam-pill-chevron {
+      width: 13px;
+      height: 13px;
+      color: var(--daam-ink-muted);
+      transition: transform 220ms var(--daam-ease-popover);
+      flex-shrink: 0;
+    }
+
+    .daam-pill[aria-expanded="true"] .daam-pill-chevron {
+      transform: rotate(180deg);
+    }
+
+    /* Layer 2: Wide 2-Column Self-Contained Expanded Popover */
+    .daam-popover {
+      position: absolute;
+      top: calc(100% + 8px);
+      left: 0;
+      width: 560px;
+      max-width: calc(100vw - 32px);
+      padding: 16px;
+      border-radius: var(--daam-radius-popover);
+      background: var(--daam-popover-surface);
+      border: 1px solid var(--daam-border-strong);
+      box-shadow: var(--daam-shadow-modal), var(--daam-specular-top);
+      -webkit-backdrop-filter: var(--daam-blur-strong);
+      backdrop-filter: var(--daam-blur-strong);
+      color: var(--daam-ink-primary);
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      transform-origin: top left;
+      opacity: 0;
+      transform: translateY(-6px) scale(0.97);
+      pointer-events: none;
+      visibility: hidden;
+      transition: opacity 180ms ease,
+        transform 240ms var(--daam-ease-popover),
+        width 200ms var(--daam-ease-popover),
+        visibility 0ms linear 200ms,
+        background-color 200ms ease,
+        border-color 200ms ease;
+    }
+
+    .daam-popover[data-state="silent"] {
+      width: 340px;
+    }
+
+    .daam-popover.is-open {
+      opacity: 1;
+      transform: translateY(0) scale(1);
+      pointer-events: auto;
+      visibility: visible;
+      transition: opacity 180ms ease,
+        transform 240ms var(--daam-ease-popover),
+        width 200ms var(--daam-ease-popover),
+        visibility 0ms linear 0ms,
+        background-color 200ms ease,
+        border-color 200ms ease;
+    }
+
+    /* 2-Column Horizontal Layout (collapses to 1 col below 560px viewport) */
+    .daam-tracked-grid {
+      display: grid;
+      grid-template-columns: minmax(0, 1.12fr) minmax(0, 0.88fr);
+      gap: 16px;
+      align-items: stretch;
+    }
+
+    @media (max-width: 560px) {
+      .daam-tracked-grid {
+        grid-template-columns: minmax(0, 1fr);
+      }
+    }
+
+    .daam-col-left {
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      min-width: 0;
+    }
+
+    .daam-col-right {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      min-width: 0;
+    }
+
+    /* Top Row: Lowest, Highest & ONE freshness label */
+    .daam-top-stats {
+      display: flex;
+      align-items: flex-end;
+      justify-content: space-between;
+      gap: 8px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--daam-border-hairline);
+    }
+
+    .daam-stat-pair {
+      display: flex;
+      align-items: baseline;
+      gap: 16px;
+    }
+
+    .daam-stat {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+    }
+
+    .daam-stat-label {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--daam-ink-muted);
+      letter-spacing: 0.01em;
+    }
+
+    .daam-stat-value {
+      font-size: 14.5px;
+      font-weight: 600;
+      color: var(--daam-ink-primary);
+      font-variant-numeric: tabular-nums;
+      letter-spacing: -0.015em;
+      line-height: 1.1;
+    }
+
+    .daam-freshness {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--daam-ink-muted);
+      white-space: nowrap;
+      padding: 4px 8px;
+      border-radius: var(--daam-radius-pill);
+      background: var(--daam-glass-subtle);
+      border: 1px solid var(--daam-border-hairline);
+      line-height: 1;
+    }
+
+    /* Sparkline Section */
+    .daam-chart-block {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      flex: 1;
+    }
+
+    .daam-chart-header {
+      display: flex;
+      align-items: flex-start;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .daam-chart-titles {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      min-width: 0;
+    }
+
+    .daam-section-title {
+      font-size: 11.5px;
+      font-weight: 600;
+      color: var(--daam-ink-primary);
+      letter-spacing: -0.005em;
+      line-height: 1.2;
+    }
+
+    .daam-store-subtitle {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--daam-ink-muted);
+      line-height: 1.2;
+      white-space: nowrap;
+    }
+
+    .daam-range-tabs {
+      display: inline-flex;
+      gap: 2px;
+      padding: 2px;
+      border-radius: var(--daam-radius-pill);
+      background: var(--daam-glass-subtle);
+      border: 1px solid var(--daam-border-hairline);
+      flex-shrink: 0;
+    }
+
+    .daam-range-btn {
+      border: 0;
+      background: transparent;
+      color: var(--daam-ink-muted);
+      font-family: var(--daam-font-ui);
+      font-size: 10.5px;
+      font-weight: 500;
+      padding: 3px 7px;
+      border-radius: var(--daam-radius-pill);
+      cursor: pointer;
+      line-height: 1;
+      transition: background-color 150ms ease, color 150ms ease,
+        box-shadow 150ms ease;
+    }
+
+    .daam-range-btn:hover {
+      color: var(--daam-ink-primary);
+    }
+
+    .daam-range-btn[aria-pressed="true"] {
+      background: var(--daam-glass-active);
+      color: var(--daam-ink-primary);
+      font-weight: 600;
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.1);
+    }
+
+    .daam-chart-wrap {
+      position: relative;
+      flex: 1;
+      min-height: 118px;
+      padding: 6px 4px 2px;
+      border-radius: 14px;
+      background: var(--daam-glass-subtle);
+      border: 1px solid var(--daam-border-hairline);
+      box-shadow: var(--daam-specular-top);
+      cursor: crosshair;
+      touch-action: none;
+    }
+
+    .daam-sparkline {
+      width: 100%;
+      height: 100%;
+      display: block;
+      overflow: visible;
+    }
+
+    .daam-hover-dot {
+      position: absolute;
+      width: 9px;
+      height: 9px;
+      border-radius: 9999px;
+      background: var(--daam-chart-stroke);
+      border: 2px solid var(--daam-popover-surface);
+      box-shadow: 0 1px 4px rgba(0, 0, 0, 0.25);
+      transform: translate(-50%, -50%);
+      pointer-events: none;
+      opacity: 0;
+      transition: opacity 100ms ease;
+    }
+
+    .daam-hover-dot.is-visible {
+      opacity: 1;
+    }
+
+    .daam-tooltip {
+      position: absolute;
+      top: 8px;
+      left: 0;
+      transform: translateX(-50%);
+      padding: 4px 8px;
+      border-radius: var(--daam-radius-pill);
+      background: var(--daam-btn-primary-bg);
+      color: var(--daam-btn-primary-fg);
+      font-size: 10.5px;
+      font-weight: 600;
+      white-space: nowrap;
+      pointer-events: none;
+      opacity: 0;
+      box-shadow: 0 6px 18px -6px rgba(0, 0, 0, 0.35);
+      transition: opacity 120ms ease;
+      font-variant-numeric: tabular-nums;
+      z-index: 2;
+    }
+
+    .daam-tooltip.is-visible {
+      opacity: 1;
+    }
+
+    /* Right Column: Interactive Compare Stores Stack */
+    .daam-stores-header {
+      display: flex;
+      flex-direction: column;
+      gap: 2px;
+      padding-bottom: 10px;
+      border-bottom: 1px solid var(--daam-border-hairline);
+    }
+
+    .daam-stores-hint {
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--daam-ink-muted);
+      line-height: 1.2;
+    }
+
+    .daam-store-list {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      gap: 7px;
+    }
+
+    .daam-store-row {
+      display: flex;
+      flex-direction: column;
+      gap: 5px;
+      padding: 9px 10px 9px 12px;
+      border-radius: 14px;
+      background: var(--daam-glass-subtle);
+      border: 1px solid var(--daam-border-hairline);
+      box-shadow: var(--daam-specular-top);
+      cursor: pointer;
+      user-select: none;
+      transition: border-color 160ms ease, background-color 160ms ease,
+        box-shadow 160ms ease, transform 150ms var(--daam-ease-spring);
+    }
+
+    .daam-store-row:hover {
+      border-color: var(--daam-border-strong);
+      transform: translateY(-1px);
+    }
+
+    /* active-glass-box highlight for the currently charted store */
+    .daam-store-row.active-glass-box {
+      background: var(--daam-glass-active);
+      border-color: var(--daam-active-box-border);
+      box-shadow: var(--daam-shadow-glass), var(--daam-specular-top);
+    }
+
+    .daam-store-top {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .daam-store-name {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--daam-ink-primary);
+      white-space: nowrap;
+    }
+
+    .daam-store-price {
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--daam-ink-primary);
+      font-variant-numeric: tabular-nums;
+      white-space: nowrap;
+    }
+
+    .daam-store-bottom {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .daam-store-eta {
+      font-size: 11px;
+      color: var(--daam-ink-muted);
+      white-space: nowrap;
+    }
+
+    .daam-visit-btn {
+      display: inline-flex;
+      align-items: center;
+      gap: 3px;
+      height: 24px;
+      padding: 0 9px;
+      border-radius: var(--daam-radius-pill);
+      background: var(--daam-btn-secondary-bg);
+      color: var(--daam-btn-secondary-fg);
+      border: 1px solid var(--daam-border-hairline);
+      font-size: 10.5px;
+      font-weight: 600;
+      text-decoration: none;
+      white-space: nowrap;
+      transition: opacity 150ms ease, transform 150ms var(--daam-ease-spring),
+        border-color 150ms ease;
+    }
+
+    .daam-store-row.active-glass-box .daam-visit-btn {
+      background: var(--daam-btn-primary-bg);
+      color: var(--daam-btn-primary-fg);
+      border-color: var(--daam-btn-primary-bg);
+    }
+
+    .daam-visit-btn:hover {
+      opacity: 0.88;
+      transform: translateY(-1px);
+    }
+
+    /* Quiet Silent Tracking Body (compact 340px, zero red dots or error language) */
+    .daam-silent-body {
+      display: flex;
+      flex-direction: column;
+      gap: 8px;
+      padding: 12px;
+      border-radius: 14px;
+      background: var(--daam-glass-subtle);
+      border: 1px solid var(--daam-border-hairline);
+      box-shadow: var(--daam-specular-top);
+    }
+
+    .daam-silent-heading {
+      display: flex;
+      align-items: center;
+      gap: 7px;
+      font-size: 12.5px;
+      font-weight: 600;
+      color: var(--daam-ink-primary);
+    }
+
+    .daam-silent-copy {
+      margin: 0;
+      font-size: 11.5px;
+      line-height: 1.45;
+      color: var(--daam-ink-secondary);
+    }
+
+    .daam-silent-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background: var(--daam-ink-muted);
+      flex-shrink: 0;
+    }
+
+    /* Quiet Bottom Action */
+    .daam-popover-footer {
+      display: flex;
+      align-items: center;
+      justify-content: flex-end;
+      padding-top: 9px;
+      border-top: 1px solid var(--daam-border-hairline);
+    }
+
+    .daam-report-link {
+      background: transparent;
+      border: 0;
+      font-family: var(--daam-font-ui);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: inherit;
+      color: var(--daam-ink-muted);
+      text-decoration: none;
+      border-radius: 6px;
+      padding: 2px 3px;
+      margin: -2px -3px;
+      cursor: pointer;
+      transition: color 140ms ease;
+    }
+
+    .daam-report-link:hover {
+      color: var(--daam-ink-primary);
+    }
+
+    .is-hidden {
+      display: none !important;
+    }
+
+    /* Amazon Delivery & Stock Context */
+    .amz-delivery {
+      font-size: 13px;
+      color: #0f1111;
+      line-height: 1.5;
+      margin-top: 4px;
+    }
+
+    .amz-prime-badge {
+      display: inline-flex;
+      align-items: center;
+      font-weight: 700;
+      font-size: 11.5px;
+      color: #0073a8;
+      letter-spacing: -0.02em;
+      margin-right: 4px;
+    }
+
+    .amz-prime-check {
+      color: #f99b1c;
+      font-weight: 800;
+      margin-right: 1px;
+    }
+
+    .amz-stock {
+      margin-top: 10px;
+      font-size: 14px;
+      font-weight: 500;
+      color: #007600;
+    }
+
+    @media (max-width: 600px) {
+      .preview-bar {
+        border-radius: 18px;
+        padding: 9px 12px;
+      }
+      .preview-divider {
+        display: none;
+      }
+      .amz-page {
+        padding: 18px 16px 24px;
+      }
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- =====================================================================
+       MARKUP
+       Preview-only top bar — never injected onto live retailer pages.
+       ===================================================================== -->
+  <div class="preview-bar" aria-label="Prototype preview controls">
+    <div class="preview-group">
+      <span class="preview-label">Widget</span>
+      <div class="preview-seg" role="group" aria-label="Daam widget theme">
+        <button
+          type="button"
+          class="preview-btn"
+          data-widget-theme="light"
+          aria-pressed="true"
+        >
+          Light Mode
+        </button>
+        <button
+          type="button"
+          class="preview-btn"
+          data-widget-theme="dark"
+          aria-pressed="false"
+        >
+          Dark Mode
+        </button>
+      </div>
+    </div>
+
+    <span class="preview-divider" aria-hidden="true"></span>
+
+    <div class="preview-group">
+      <span class="preview-label">State</span>
+      <div class="preview-seg" role="group" aria-label="Pill state">
+        <button
+          type="button"
+          class="preview-btn"
+          data-pill-state="cheaper"
+          aria-pressed="true"
+        >
+          Cheaper Elsewhere
+        </button>
+        <button
+          type="button"
+          class="preview-btn"
+          data-pill-state="lowest"
+          aria-pressed="false"
+        >
+          Lowest Price
+        </button>
+        <button
+          type="button"
+          class="preview-btn"
+          data-pill-state="silent"
+          aria-pressed="false"
+        >
+          No Data Yet (Silent)
+        </button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Simulated Amazon.in Product Price Block -->
+  <article class="amz-page" aria-label="Simulated Amazon.in product snippet">
+    <div class="amz-crumb">
+      <span class="amz-crumb-host">amazon.in</span>
+      <span>›</span>
+      <span>Electronics</span>
+      <span>›</span>
+      <span>Mobiles &amp; Accessories</span>
+      <span>›</span>
+      <span>Smartphones</span>
+    </div>
+
+    <a class="amz-store-link" href="#preview" onclick="return false;">
+      Visit the Apple Store
+    </a>
+    <h1 class="amz-title">Apple iPhone 16 128 GB - Black</h1>
+    <div class="amz-rating-row">
+      <span class="amz-stars" aria-label="4.5 out of 5 stars">★★★★☆</span>
+      <span>4.5</span>
+      <span>(2,847 ratings)</span>
+    </div>
+
+    <section class="amz-price-block" aria-label="Price details">
+      <div class="amz-price-line">
+        <span class="amz-discount">-16%</span>
+        <span class="amz-price">
+          <span class="amz-symbol">₹</span>
+          <span class="amz-whole">75,900</span>
+        </span>
+      </div>
+      <div class="amz-mrp-line">
+        M.R.P.: <span class="amz-mrp-strike">₹89,900</span>
+      </div>
+      <div class="amz-tax-note">Inclusive of all taxes</div>
+
+      <!-- ===============================================================
+           DAAM SHADOW DOM MOUNT (zero-CLS 32px inline pill; starts collapsed)
+           =============================================================== -->
+      <div
+        class="daam-mount daam-scope"
+        id="daam-widget-root"
+        data-daam-theme="light"
+      >
+        <button
+          type="button"
+          class="daam-pill"
+          id="daam-pill"
+          data-state="cheaper"
+          aria-expanded="false"
+          aria-controls="daam-popover"
+        >
+          <span class="daam-pill-mark" aria-hidden="true">
+            <!-- Daam Inline SVG Monogram: Playfair-style D + 3-segment downward zigzag + dot strictly inside hollow counter -->
+            <svg
+              viewBox="0 0 36 36"
+              fill="none"
+              xmlns="http://www.w3.org/2000/svg"
+            >
+              <path
+                fill-rule="evenodd"
+                clip-rule="evenodd"
+                d="M4 4.2H18C27.2 4.2 32.5 9.8 32.5 18C32.5 26.2 27.2 31.8 18 31.8H4V30.6C5.5 30.6 6.2 29.8 6.2 28.2V7.8C6.2 6.2 5.5 5.4 4 5.4V4.2ZM10.8 5.5V30.5H17.6C23.8 30.5 27.7 25.8 27.7 18C27.7 10.2 23.8 5.5 17.6 5.5H10.8Z"
+                fill="currentColor"
+              />
+              <polyline
+                points="13.5,13.5 16.9,18.8 19.7,15.4 22.9,22.8"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+              <circle cx="22.9" cy="22.8" r="1.8" fill="currentColor" />
+            </svg>
+          </span>
+          <span class="daam-pill-text" id="daam-pill-text">
+            ₹74,900 on Flipkart · Save ₹1,000
+          </span>
+          <svg
+            class="daam-pill-chevron"
+            viewBox="0 0 24 24"
+            fill="none"
+            stroke="currentColor"
+            stroke-width="2.1"
+            stroke-linecap="round"
+            stroke-linejoin="round"
+            aria-hidden="true"
+          >
+            <path d="m6 9 6 6 6-6" />
+          </svg>
+        </button>
+
+        <!-- Self-Contained 2-Column Expanded Popover (collapsed by default) -->
+        <section
+          class="daam-popover"
+          id="daam-popover"
+          data-state="cheaper"
+          role="dialog"
+          aria-label="Daam price history and store comparison"
+        >
+          <!-- Tracked View (2-Column Horizontal Grid) -->
+          <div class="daam-tracked-grid" id="daam-tracked-view">
+            <!-- LEFT COLUMN: Price Stats + Store-Tagged Sparkline -->
+            <div class="daam-col-left">
+              <div class="daam-top-stats">
+                <div class="daam-stat-pair">
+                  <div class="daam-stat">
+                    <span class="daam-stat-label">Lowest</span>
+                    <span class="daam-stat-value" id="daam-stat-low">₹74,900</span>
+                  </div>
+                  <div class="daam-stat">
+                    <span class="daam-stat-label">Highest</span>
+                    <span class="daam-stat-value" id="daam-stat-high">₹79,900</span>
+                  </div>
+                </div>
+                <span class="daam-freshness">Updated 3m ago</span>
+              </div>
+
+              <div class="daam-chart-block">
+                <div class="daam-chart-header">
+                  <div class="daam-chart-titles">
+                    <span class="daam-section-title">Price History</span>
+                    <span class="daam-store-subtitle" id="daam-chart-store-label">
+                      Flipkart · 1M trend
+                    </span>
+                  </div>
+                  <div
+                    class="daam-range-tabs"
+                    role="group"
+                    aria-label="History timeframe"
+                    id="daam-range-tabs"
+                  >
+                    <button type="button" class="daam-range-btn" data-range="1M" aria-pressed="true">1M</button>
+                    <button type="button" class="daam-range-btn" data-range="3M" aria-pressed="false">3M</button>
+                    <button type="button" class="daam-range-btn" data-range="6M" aria-pressed="false">6M</button>
+                    <button type="button" class="daam-range-btn" data-range="1Y" aria-pressed="false">1Y</button>
+                  </div>
+                </div>
+                <div class="daam-chart-wrap" id="daam-chart-wrap">
+                  <div class="daam-tooltip" id="daam-tooltip" role="status" aria-live="polite"></div>
+                  <div class="daam-hover-dot" id="daam-hover-dot" aria-hidden="true"></div>
+                  <svg
+                    class="daam-sparkline"
+                    id="daam-sparkline"
+                    viewBox="0 0 274 108"
+                    preserveAspectRatio="none"
+                    aria-label="Interactive price history chart"
+                  >
+                    <defs>
+                      <linearGradient id="daamAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stop-color="var(--daam-chart-fill-top)" />
+                        <stop offset="100%" stop-color="var(--daam-chart-fill-bottom)" />
+                      </linearGradient>
+                    </defs>
+                    <line x1="0" y1="18" x2="274" y2="18" stroke="var(--daam-chart-grid)" stroke-width="1" stroke-dasharray="3 4" />
+                    <line x1="0" y1="92" x2="274" y2="92" stroke="var(--daam-chart-grid)" stroke-width="1" stroke-dasharray="3 4" />
+                    <path id="daam-chart-area" fill="url(#daamAreaGrad)" />
+                    <path
+                      id="daam-chart-line"
+                      fill="none"
+                      stroke="var(--daam-chart-stroke)"
+                      stroke-width="1.9"
+                      stroke-linecap="round"
+                      stroke-linejoin="round"
+                      vector-effect="non-scaling-stroke"
+                    />
+                    <line
+                      id="daam-hover-guide"
+                      x1="0"
+                      y1="8"
+                      x2="0"
+                      y2="100"
+                      stroke="var(--daam-border-strong)"
+                      stroke-width="1"
+                      stroke-dasharray="2 3"
+                      vector-effect="non-scaling-stroke"
+                      opacity="0"
+                    />
+                  </svg>
+                </div>
+              </div>
+            </div>
+
+            <!-- RIGHT COLUMN: Interactive Compare Stores Stack -->
+            <div class="daam-col-right">
+              <div class="daam-stores-header">
+                <span class="daam-section-title">Compare Stores</span>
+                <span class="daam-stores-hint">Click a store to view chart</span>
+              </div>
+              <ul class="daam-store-list" id="daam-store-list"></ul>
+            </div>
+          </div>
+
+          <!-- Calm Silent View (compact 340px, zero red dots or error language) -->
+          <div class="daam-silent-body is-hidden" id="daam-silent-view">
+            <div class="daam-silent-heading">
+              <span class="daam-silent-dot" aria-hidden="true"></span>
+              <span>Tracking price</span>
+            </div>
+            <p class="daam-silent-copy">
+              We just spotted Apple iPhone 16 128 GB - Black at ₹75,900. Price
+              history and store comparisons will appear here automatically as
+              snapshots arrive.
+            </p>
+          </div>
+
+          <!-- Quiet Bottom Action -->
+          <footer class="daam-popover-footer">
+            <button
+              type="button"
+              class="daam-report-link"
+              id="daam-report-link"
+            >
+              Report price mismatch
+            </button>
+          </footer>
+        </section>
+      </div>
+
+      <div class="amz-delivery">
+        <span class="amz-prime-badge">
+          <span class="amz-prime-check">✓</span>prime
+        </span>
+        FREE delivery <strong>Tomorrow</strong>. Order within 4 hrs 18 mins
+      </div>
+      <div class="amz-stock">In stock</div>
+    </section>
+  </article>
+
+  <script>
+    /* =====================================================================
+       STORE_URLS — Direct Retailer Links & Webapp URL
+       Swap DAAM_APP_URL in one line for local/staging/prod environments.
+       ===================================================================== */
+    const DAAM_APP_URL = "https://daam.shop";
+
+    const STORE_URLS = {
+      flipkart:
+        "https://www.flipkart.com/search?q=Apple%20iPhone%2016%20128%20GB%20Black",
+      amazon:
+        "https://www.amazon.in/s?k=Apple%20iPhone%2016%20128%20GB%20Black",
+      croma:
+        "https://www.croma.com/searchB?q=Apple%20iPhone%2016%20128%20GB%20Black%3Arelevance",
+    };
+
+    /* =====================================================================
+       LOGIC — Per-Store Curves, Collapsed Default & Interactive Popover
+       ===================================================================== */
+    const CHEAPER_HISTORIES = {
+      flipkart: {
+        "1M": [
+          { date: "Nov 23", price: 79900 },
+          { date: "Nov 27", price: 79900 },
+          { date: "Dec 01", price: 78490 },
+          { date: "Dec 04", price: 77900 },
+          { date: "Dec 08", price: 76900 },
+          { date: "Dec 12", price: 77490 },
+          { date: "Dec 15", price: 75900 },
+          { date: "Dec 19", price: 75900 },
+          { date: "Dec 23", price: 74900 },
+        ],
+        "3M": [
+          { date: "Sep 26", price: 79900 },
+          { date: "Oct 08", price: 79900 },
+          { date: "Oct 19", price: 78900 },
+          { date: "Oct 31", price: 76490 },
+          { date: "Nov 11", price: 77900 },
+          { date: "Nov 23", price: 79900 },
+          { date: "Dec 04", price: 77900 },
+          { date: "Dec 15", price: 75900 },
+          { date: "Dec 23", price: 74900 },
+        ],
+        "6M": [
+          { date: "Jun 28", price: 79900 },
+          { date: "Jul 20", price: 79900 },
+          { date: "Aug 14", price: 79900 },
+          { date: "Sep 10", price: 79400 },
+          { date: "Oct 05", price: 78900 },
+          { date: "Oct 31", price: 76490 },
+          { date: "Nov 23", price: 79900 },
+          { date: "Dec 12", price: 77490 },
+          { date: "Dec 23", price: 74900 },
+        ],
+        "1Y": [
+          { date: "Jan 12", price: 79900 },
+          { date: "Mar 02", price: 79900 },
+          { date: "Apr 18", price: 79900 },
+          { date: "Jun 09", price: 79900 },
+          { date: "Jul 28", price: 79900 },
+          { date: "Sep 15", price: 79400 },
+          { date: "Oct 31", price: 76490 },
+          { date: "Nov 23", price: 79900 },
+          { date: "Dec 23", price: 74900 },
+        ],
+      },
+      amazon: {
+        "1M": [
+          { date: "Nov 23", price: 79900 },
+          { date: "Nov 27", price: 78900 },
+          { date: "Dec 01", price: 78900 },
+          { date: "Dec 05", price: 79400 },
+          { date: "Dec 09", price: 77900 },
+          { date: "Dec 13", price: 77490 },
+          { date: "Dec 16", price: 76900 },
+          { date: "Dec 20", price: 76400 },
+          { date: "Dec 23", price: 75900 },
+        ],
+        "3M": [
+          { date: "Sep 26", price: 79900 },
+          { date: "Oct 08", price: 79900 },
+          { date: "Oct 20", price: 77900 },
+          { date: "Nov 01", price: 76990 },
+          { date: "Nov 12", price: 78900 },
+          { date: "Nov 23", price: 79900 },
+          { date: "Dec 05", price: 79400 },
+          { date: "Dec 16", price: 76900 },
+          { date: "Dec 23", price: 75900 },
+        ],
+        "6M": [
+          { date: "Jun 28", price: 79900 },
+          { date: "Jul 22", price: 79900 },
+          { date: "Aug 16", price: 79900 },
+          { date: "Sep 12", price: 79900 },
+          { date: "Oct 06", price: 78490 },
+          { date: "Nov 01", price: 76990 },
+          { date: "Nov 23", price: 79900 },
+          { date: "Dec 13", price: 77490 },
+          { date: "Dec 23", price: 75900 },
+        ],
+        "1Y": [
+          { date: "Jan 14", price: 79900 },
+          { date: "Mar 05", price: 79900 },
+          { date: "Apr 22", price: 79900 },
+          { date: "Jun 11", price: 79900 },
+          { date: "Aug 01", price: 79900 },
+          { date: "Sep 18", price: 79900 },
+          { date: "Nov 01", price: 76990 },
+          { date: "Nov 23", price: 79900 },
+          { date: "Dec 23", price: 75900 },
+        ],
+      },
+      croma: {
+        "1M": [
+          { date: "Nov 23", price: 80900 },
+          { date: "Nov 28", price: 79900 },
+          { date: "Dec 02", price: 79900 },
+          { date: "Dec 06", price: 78990 },
+          { date: "Dec 10", price: 78490 },
+          { date: "Dec 14", price: 78490 },
+          { date: "Dec 17", price: 77490 },
+          { date: "Dec 20", price: 76900 },
+          { date: "Dec 23", price: 75900 },
+        ],
+        "3M": [
+          { date: "Sep 26", price: 80900 },
+          { date: "Oct 09", price: 79900 },
+          { date: "Oct 21", price: 79490 },
+          { date: "Nov 02", price: 78490 },
+          { date: "Nov 13", price: 79900 },
+          { date: "Nov 23", price: 80900 },
+          { date: "Dec 06", price: 78990 },
+          { date: "Dec 17", price: 77490 },
+          { date: "Dec 23", price: 75900 },
+        ],
+        "6M": [
+          { date: "Jun 28", price: 80900 },
+          { date: "Jul 24", price: 80900 },
+          { date: "Aug 18", price: 79900 },
+          { date: "Sep 14", price: 79900 },
+          { date: "Oct 08", price: 79490 },
+          { date: "Nov 02", price: 78490 },
+          { date: "Nov 23", price: 80900 },
+          { date: "Dec 14", price: 78490 },
+          { date: "Dec 23", price: 75900 },
+        ],
+        "1Y": [
+          { date: "Jan 18", price: 80900 },
+          { date: "Mar 09", price: 80900 },
+          { date: "Apr 26", price: 79900 },
+          { date: "Jun 15", price: 80900 },
+          { date: "Aug 05", price: 79900 },
+          { date: "Sep 22", price: 79900 },
+          { date: "Nov 02", price: 78490 },
+          { date: "Nov 23", price: 80900 },
+          { date: "Dec 23", price: 75900 },
+        ],
+      },
+    };
+
+    const LOWEST_HISTORIES = {
+      amazon: CHEAPER_HISTORIES.amazon,
+      flipkart: {
+        "1M": [
+          { date: "Nov 23", price: 79900 },
+          { date: "Nov 27", price: 79900 },
+          { date: "Dec 01", price: 79490 },
+          { date: "Dec 05", price: 78900 },
+          { date: "Dec 09", price: 77900 },
+          { date: "Dec 13", price: 78490 },
+          { date: "Dec 17", price: 77900 },
+          { date: "Dec 20", price: 77490 },
+          { date: "Dec 23", price: 76900 },
+        ],
+        "3M": CHEAPER_HISTORIES.flipkart["3M"].map((pt, idx, arr) =>
+          idx === arr.length - 1 ? { ...pt, price: 76900 } : pt
+        ),
+        "6M": CHEAPER_HISTORIES.flipkart["6M"].map((pt, idx, arr) =>
+          idx === arr.length - 1 ? { ...pt, price: 76900 } : pt
+        ),
+        "1Y": CHEAPER_HISTORIES.flipkart["1Y"].map((pt, idx, arr) =>
+          idx === arr.length - 1 ? { ...pt, price: 76900 } : pt
+        ),
+      },
+      croma: {
+        "1M": [
+          { date: "Nov 23", price: 80900 },
+          { date: "Nov 28", price: 80900 },
+          { date: "Dec 02", price: 79900 },
+          { date: "Dec 06", price: 79490 },
+          { date: "Dec 10", price: 78990 },
+          { date: "Dec 14", price: 78990 },
+          { date: "Dec 17", price: 78490 },
+          { date: "Dec 20", price: 77990 },
+          { date: "Dec 23", price: 77490 },
+        ],
+        "3M": CHEAPER_HISTORIES.croma["3M"].map((pt, idx, arr) =>
+          idx === arr.length - 1 ? { ...pt, price: 77490 } : pt
+        ),
+        "6M": CHEAPER_HISTORIES.croma["6M"].map((pt, idx, arr) =>
+          idx === arr.length - 1 ? { ...pt, price: 77490 } : pt
+        ),
+        "1Y": CHEAPER_HISTORIES.croma["1Y"].map((pt, idx, arr) =>
+          idx === arr.length - 1 ? { ...pt, price: 77490 } : pt
+        ),
+      },
+    };
+
+    const PILL_STATES = {
+      cheaper: {
+        pillText: "₹74,900 on Flipkart · Save ₹1,000",
+        defaultStoreId: "flipkart",
+        stores: [
+          { id: "flipkart", name: "Flipkart", price: 74900, eta: "2 days", url: STORE_URLS.flipkart },
+          { id: "amazon", name: "Amazon", price: 75900, eta: "Tomorrow", url: STORE_URLS.amazon },
+          { id: "croma", name: "Croma", price: 75900, eta: "Same day", url: STORE_URLS.croma },
+        ],
+        histories: CHEAPER_HISTORIES,
+      },
+      lowest: {
+        pillText: "Lowest in 30d",
+        defaultStoreId: "amazon",
+        stores: [
+          { id: "amazon", name: "Amazon", price: 75900, eta: "Tomorrow", url: STORE_URLS.amazon },
+          { id: "flipkart", name: "Flipkart", price: 76900, eta: "2 days", url: STORE_URLS.flipkart },
+          { id: "croma", name: "Croma", price: 77490, eta: "Same day", url: STORE_URLS.croma },
+        ],
+        histories: LOWEST_HISTORIES,
+      },
+      silent: {
+        pillText: "Tracking price",
+        defaultStoreId: null,
+        stores: [],
+        histories: null,
+      },
+    };
+
+    const dom = {
+      widgetRoot: document.getElementById("daam-widget-root"),
+      pill: document.getElementById("daam-pill"),
+      pillText: document.getElementById("daam-pill-text"),
+      popover: document.getElementById("daam-popover"),
+      trackedView: document.getElementById("daam-tracked-view"),
+      silentView: document.getElementById("daam-silent-view"),
+      statLow: document.getElementById("daam-stat-low"),
+      statHigh: document.getElementById("daam-stat-high"),
+      chartStoreLabel: document.getElementById("daam-chart-store-label"),
+      rangeBtns: Array.from(document.querySelectorAll("[data-range]")),
+      chartWrap: document.getElementById("daam-chart-wrap"),
+      sparkline: document.getElementById("daam-sparkline"),
+      areaPath: document.getElementById("daam-chart-area"),
+      linePath: document.getElementById("daam-chart-line"),
+      hoverGuide: document.getElementById("daam-hover-guide"),
+      hoverDot: document.getElementById("daam-hover-dot"),
+      tooltip: document.getElementById("daam-tooltip"),
+      storeList: document.getElementById("daam-store-list"),
+      reportLink: document.getElementById("daam-report-link"),
+      themeBtns: Array.from(document.querySelectorAll("[data-widget-theme]")),
+      stateBtns: Array.from(document.querySelectorAll("[data-pill-state]")),
+    };
+
+    // Start collapsed by default to match live injected pill behavior
+    const state = {
+      theme: "light",
+      pillState: "cheaper",
+      selectedStoreId: "flipkart",
+      range: "1M",
+      popoverOpen: false,
+      points: [],
+    };
+
+    const CHART_W = 274;
+    const CHART_H = 108;
+
+    function formatINR(value) {
+      return `₹${Number(value).toLocaleString("en-IN")}`;
+    }
+
+    function setWidgetTheme(nextTheme) {
+      state.theme = nextTheme === "dark" ? "dark" : "light";
+      dom.widgetRoot.setAttribute("data-daam-theme", state.theme);
+      for (const btn of dom.themeBtns) {
+        btn.setAttribute(
+          "aria-pressed",
+          String(btn.getAttribute("data-widget-theme") === state.theme)
+        );
+      }
+    }
+
+    function setPopoverOpen(open) {
+      state.popoverOpen = open;
+      dom.popover.classList.toggle("is-open", open);
+      dom.pill.setAttribute("aria-expanded", String(open));
+      if (!open) {
+        hideChartHover();
+      }
+    }
+
+    function selectStore(storeId) {
+      const config = PILL_STATES[state.pillState];
+      if (!config.histories || !config.histories[storeId]) return;
+      state.selectedStoreId = storeId;
+      // Update active row highlight in-place so the clicked node stays attached (popover never closes)
+      const rows = dom.storeList.querySelectorAll(".daam-store-row");
+      for (const row of rows) {
+        const isSelected = row.getAttribute("data-store-id") === storeId;
+        row.classList.toggle("active-glass-box", isSelected);
+        row.setAttribute("aria-pressed", String(isSelected));
+      }
+      renderSparkline();
+    }
+
+    function renderStores() {
+      const config = PILL_STATES[state.pillState];
+      dom.storeList.innerHTML = "";
+
+      for (const store of config.stores) {
+        const isSelected = store.id === state.selectedStoreId;
+        const li = document.createElement("li");
+        li.className = isSelected
+          ? "daam-store-row active-glass-box"
+          : "daam-store-row";
+        li.setAttribute("data-store-id", store.id);
+        li.setAttribute("role", "button");
+        li.setAttribute("tabindex", "0");
+        li.setAttribute("aria-pressed", String(isSelected));
+        li.setAttribute("aria-label", `View ${store.name} price history`);
+
+        const top = document.createElement("div");
+        top.className = "daam-store-top";
+
+        const name = document.createElement("span");
+        name.className = "daam-store-name";
+        name.textContent = store.name;
+
+        const price = document.createElement("span");
+        price.className = "daam-store-price";
+        price.textContent = formatINR(store.price);
+
+        top.appendChild(name);
+        top.appendChild(price);
+
+        const bottom = document.createElement("div");
+        bottom.className = "daam-store-bottom";
+
+        const eta = document.createElement("span");
+        eta.className = "daam-store-eta";
+        eta.textContent = store.eta;
+
+        const visit = document.createElement("a");
+        visit.className = "daam-visit-btn";
+        visit.href = store.url;
+        visit.target = "_blank";
+        visit.rel = "noopener noreferrer";
+        visit.textContent = "Visit ↗";
+        visit.addEventListener("click", (event) => {
+          // Go straight to retailer without toggling the active chart row
+          event.stopPropagation();
+        });
+
+        bottom.appendChild(eta);
+        bottom.appendChild(visit);
+
+        li.appendChild(top);
+        li.appendChild(bottom);
+
+        li.addEventListener("click", () => selectStore(store.id));
+        li.addEventListener("keydown", (event) => {
+          if (event.key === "Enter" || event.key === " ") {
+            event.preventDefault();
+            selectStore(store.id);
+          }
+        });
+
+        dom.storeList.appendChild(li);
+      }
+    }
+
+    function computeChartCoords(series) {
+      const top = 18;
+      const bottom = 92;
+      const prices = series.map((p) => p.price);
+      const minPrice = Math.min(...prices);
+      const maxPrice = Math.max(...prices);
+      const span = Math.max(maxPrice - minPrice, 1);
+
+      return {
+        minPrice,
+        maxPrice,
+        coords: series.map((pt, idx) => ({
+          ...pt,
+          x:
+            series.length === 1
+              ? CHART_W / 2
+              : (idx / (series.length - 1)) * CHART_W,
+          y: bottom - ((pt.price - minPrice) / span) * (bottom - top),
+        })),
+      };
+    }
+
+    function renderSparkline() {
+      const config = PILL_STATES[state.pillState];
+      if (!config.histories || !state.selectedStoreId) return;
+
+      const storeObj =
+        config.stores.find((s) => s.id === state.selectedStoreId) ||
+        config.stores[0];
+      const storeHistory = config.histories[storeObj.id];
+      const series = storeHistory[state.range] || storeHistory["1M"];
+      const { minPrice, maxPrice, coords } = computeChartCoords(series);
+      state.points = coords;
+
+      dom.statLow.textContent = formatINR(minPrice);
+      dom.statHigh.textContent = formatINR(maxPrice);
+      dom.chartStoreLabel.textContent = `${storeObj.name} · ${state.range} trend`;
+
+      const lineD = coords
+        .map((pt, i) => `${i === 0 ? "M" : "L"} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`)
+        .join(" ");
+      const last = coords[coords.length - 1];
+      const first = coords[0];
+      const areaD = `${lineD} L ${last.x.toFixed(1)} 104 L ${first.x.toFixed(1)} 104 Z`;
+
+      dom.linePath.setAttribute("d", lineD);
+      dom.areaPath.setAttribute("d", areaD);
+      hideChartHover();
+    }
+
+    function hideChartHover() {
+      dom.hoverGuide.setAttribute("opacity", "0");
+      dom.hoverDot.classList.remove("is-visible");
+      dom.tooltip.classList.remove("is-visible");
+    }
+
+    function handleChartPointer(clientX) {
+      if (state.points.length === 0) return;
+      const wrapRect = dom.chartWrap.getBoundingClientRect();
+      const svgRect = dom.sparkline.getBoundingClientRect();
+      const relX = Math.max(0, Math.min(svgRect.width, clientX - svgRect.left));
+      const targetSvgX = (relX / Math.max(svgRect.width, 1)) * CHART_W;
+
+      let closest = state.points[0];
+      let minDist = Math.abs(closest.x - targetSvgX);
+      for (const pt of state.points) {
+        const dist = Math.abs(pt.x - targetSvgX);
+        if (dist < minDist) {
+          minDist = dist;
+          closest = pt;
+        }
+      }
+
+      dom.hoverGuide.setAttribute("x1", closest.x.toFixed(1));
+      dom.hoverGuide.setAttribute("x2", closest.x.toFixed(1));
+      dom.hoverGuide.setAttribute("opacity", "1");
+
+      const dotLeft =
+        svgRect.left - wrapRect.left + (closest.x / CHART_W) * svgRect.width;
+      const dotTop =
+        svgRect.top - wrapRect.top + (closest.y / CHART_H) * svgRect.height;
+      dom.hoverDot.style.left = `${dotLeft}px`;
+      dom.hoverDot.style.top = `${dotTop}px`;
+      dom.hoverDot.classList.add("is-visible");
+
+      dom.tooltip.textContent = `${closest.date} · ${formatINR(closest.price)}`;
+      const clampedX = Math.max(58, Math.min(wrapRect.width - 58, dotLeft));
+      dom.tooltip.style.left = `${clampedX}px`;
+      dom.tooltip.classList.add("is-visible");
+    }
+
+    function setPillState(nextState) {
+      state.pillState = PILL_STATES[nextState] ? nextState : "cheaper";
+      const config = PILL_STATES[state.pillState];
+
+      dom.pill.setAttribute("data-state", state.pillState);
+      dom.popover.setAttribute("data-state", state.pillState);
+      dom.pillText.textContent = config.pillText;
+
+      for (const btn of dom.stateBtns) {
+        btn.setAttribute(
+          "aria-pressed",
+          String(btn.getAttribute("data-pill-state") === state.pillState)
+        );
+      }
+
+      const isSilent = state.pillState === "silent";
+      dom.trackedView.classList.toggle("is-hidden", isSilent);
+      dom.silentView.classList.toggle("is-hidden", !isSilent);
+
+      if (!isSilent) {
+        state.selectedStoreId = config.defaultStoreId;
+        renderStores();
+        renderSparkline();
+      } else {
+        state.selectedStoreId = null;
+        hideChartHover();
+      }
+    }
+
+    // Events
+    dom.pill.addEventListener("click", () => {
+      setPopoverOpen(!state.popoverOpen);
+    });
+
+    // Never let internal popover clicks bubble to the outside-click closer
+    dom.popover.addEventListener("click", (event) => {
+      event.stopPropagation();
+    });
+
+    for (const btn of dom.themeBtns) {
+      btn.addEventListener("click", () => {
+        setWidgetTheme(btn.getAttribute("data-widget-theme"));
+      });
+    }
+
+    for (const btn of dom.stateBtns) {
+      btn.addEventListener("click", () => {
+        setPillState(btn.getAttribute("data-pill-state"));
+      });
+    }
+
+    for (const btn of dom.rangeBtns) {
+      btn.addEventListener("click", () => {
+        state.range = btn.getAttribute("data-range");
+        for (const other of dom.rangeBtns) {
+          other.setAttribute("aria-pressed", String(other === btn));
+        }
+        renderSparkline();
+      });
+    }
+
+    dom.chartWrap.addEventListener("pointermove", (event) => {
+      handleChartPointer(event.clientX);
+    });
+    dom.chartWrap.addEventListener("pointerdown", (event) => {
+      handleChartPointer(event.clientX);
+    });
+    dom.chartWrap.addEventListener("pointerleave", hideChartHover);
+
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && state.popoverOpen) {
+        setPopoverOpen(false);
+        dom.pill.focus();
+      }
+    });
+
+    document.addEventListener("click", (event) => {
+      const path =
+        typeof event.composedPath === "function" ? event.composedPath() : [];
+      if (
+        state.popoverOpen &&
+        !path.includes(dom.widgetRoot) &&
+        !event.target.closest?.(".preview-bar")
+      ) {
+        setPopoverOpen(false);
+      }
+    });
+
+    // Initial render (popover starts collapsed)
+    setWidgetTheme("light");
+    setPillState("cheaper");
+    setPopoverOpen(false);
+  </script>
+</body>
+</html>

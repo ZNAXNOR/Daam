@@ -156,3 +156,8 @@ web-ext.config.ts
 
 # Local development extraction snapshots
 .debug-snapshots/
+
+# Local SQLite WAL/SHM sidecar & temp mirror files
+local-db/*.db-wal
+local-db/*.db-shm
+local-db/*.tmp

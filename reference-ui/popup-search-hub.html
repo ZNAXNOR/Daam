@@ -1,0 +1,1188 @@
+<!doctype html>
+<html lang="en" data-theme="light">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Daam — Chrome Popup Search Hub (Prototype)</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link
+    href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Playfair+Display:wght@600&display=swap"
+    rel="stylesheet"
+  />
+  <style>
+    /* =====================================================================
+       TOKENS — Daam Monochrome Liquid-Glass Design System
+       Matched to feat/frontend-nextjs/src/app/globals.css
+       WXT Shadow DOM / Extension note: in production WXT, the extension
+       inherits `daam-theme` automatically from the Daam webapp Profile via
+       `chrome.storage.local` — no theme toggle lives inside the popup UI.
+       ===================================================================== */
+    :root {
+      color-scheme: light;
+      --daam-bg-canvas: #f4f5f7;
+      --daam-backdrop-glow: rgba(206, 214, 226, 0.34);
+      --daam-backdrop-end: #f1f3f6;
+      --daam-glass-surface: rgba(255, 255, 255, 0.88);
+      --daam-glass-surface-strong: rgba(255, 255, 255, 0.97);
+      --daam-popover-surface: rgba(255, 255, 255, 0.985);
+      --daam-glass-subtle: rgba(239, 241, 244, 0.88);
+      --daam-glass-active: #ffffff;
+      --daam-glass-border: rgba(255, 255, 255, 0.96);
+      --daam-border-hairline: rgba(20, 24, 32, 0.085);
+      --daam-border-strong: rgba(20, 24, 32, 0.17);
+      --daam-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.96),
+        inset 0 -1px 0 rgba(20, 24, 32, 0.025);
+      --daam-ink-primary: #15171c;
+      --daam-ink-secondary: #555c67;
+      --daam-ink-muted: #7c838e;
+      --daam-active-dot: #1f8a52;
+      --daam-active-dot-ring: rgba(31, 138, 82, 0.16);
+      --daam-btn-primary-bg: #111318;
+      --daam-btn-primary-fg: #ffffff;
+      --daam-btn-secondary-bg: rgba(255, 255, 255, 0.88);
+      --daam-btn-secondary-fg: #15171c;
+      --daam-shadow-glass: 0 8px 26px -14px rgba(17, 24, 39, 0.19),
+        0 2px 6px rgba(17, 24, 39, 0.045),
+        0 0 0 1px rgba(17, 24, 39, 0.035);
+      --daam-shadow-glass-hover: 0 13px 30px -14px rgba(17, 24, 39, 0.22),
+        0 3px 9px rgba(17, 24, 39, 0.06),
+        0 0 0 1px rgba(17, 24, 39, 0.055);
+      --daam-shadow-modal: 0 24px 64px -22px rgba(17, 24, 39, 0.25),
+        0 5px 16px rgba(17, 24, 39, 0.075),
+        0 0 0 1px rgba(17, 24, 39, 0.05);
+      --daam-focus-ring: rgba(20, 24, 32, 0.1);
+      --daam-blur-surface: blur(12px) saturate(125%);
+      --daam-blur-strong: blur(16px) saturate(135%);
+      --daam-blur-subtle: blur(8px) saturate(120%);
+      --daam-blur-search: blur(15px) saturate(135%);
+      --daam-blur-btn-light: blur(9px) saturate(125%);
+      --daam-font-display: "Playfair Display", Georgia, "Times New Roman", serif;
+      --daam-font-ui: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI",
+        Roboto, sans-serif;
+      --daam-radius-card: 24px;
+      --daam-radius-pill: 9999px;
+      --daam-ease-spring: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    html[data-theme="dark"] {
+      color-scheme: dark;
+      --daam-bg-canvas: #09090b;
+      --daam-backdrop-glow: rgba(56, 68, 88, 0.23);
+      --daam-backdrop-end: #09090b;
+      --daam-glass-surface: rgba(22, 23, 27, 0.68);
+      --daam-glass-surface-strong: rgba(26, 27, 32, 0.92);
+      --daam-popover-surface: rgba(22, 23, 28, 0.985);
+      --daam-glass-subtle: rgba(34, 35, 41, 0.62);
+      --daam-glass-active: rgba(42, 44, 52, 0.92);
+      --daam-glass-border: rgba(255, 255, 255, 0.11);
+      --daam-border-hairline: rgba(255, 255, 255, 0.09);
+      --daam-border-strong: rgba(255, 255, 255, 0.18);
+      --daam-specular-top: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+      --daam-ink-primary: #f5f6f8;
+      --daam-ink-secondary: #a1a5b2;
+      --daam-ink-muted: #6c707d;
+      --daam-active-dot: #46c27e;
+      --daam-active-dot-ring: rgba(70, 194, 126, 0.2);
+      --daam-btn-primary-bg: #f5f6f8;
+      --daam-btn-primary-fg: #09090b;
+      --daam-btn-secondary-bg: rgba(28, 29, 34, 0.78);
+      --daam-btn-secondary-fg: #f5f6f8;
+      --daam-shadow-glass: 0 14px 40px -8px rgba(0, 0, 0, 0.48),
+        0 2px 8px rgba(0, 0, 0, 0.24);
+      --daam-shadow-glass-hover: 0 22px 54px -10px rgba(0, 0, 0, 0.64),
+        0 4px 14px rgba(0, 0, 0, 0.32);
+      --daam-shadow-modal: 0 32px 90px -12px rgba(0, 0, 0, 0.78),
+        0 4px 18px rgba(0, 0, 0, 0.36);
+      --daam-focus-ring: rgba(255, 255, 255, 0.14);
+    }
+
+    *,
+    *::before,
+    *::after {
+      box-sizing: border-box;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      font-family: var(--daam-font-ui);
+      color: var(--daam-ink-primary);
+      background-color: var(--daam-bg-canvas);
+      background-image: radial-gradient(
+          ellipse 72% 46% at 50% 0%,
+          var(--daam-backdrop-glow),
+          transparent 72%
+        ),
+        linear-gradient(
+          180deg,
+          var(--daam-bg-canvas) 0%,
+          var(--daam-backdrop-end) 100%
+        );
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 20px 16px 64px;
+      transition: background-color 220ms ease, color 220ms ease;
+    }
+
+    /* Preview-only workbench bar (omit in production WXT popup) */
+    .preview-toolbar {
+      display: inline-flex;
+      align-items: center;
+      gap: 10px;
+      padding: 5px 6px 5px 12px;
+      margin-bottom: 24px;
+      border-radius: var(--daam-radius-pill);
+      background: var(--daam-glass-subtle);
+      border: 1px solid var(--daam-border-hairline);
+      box-shadow: var(--daam-specular-top);
+      -webkit-backdrop-filter: var(--daam-blur-subtle);
+      backdrop-filter: var(--daam-blur-subtle);
+      font-size: 11px;
+      color: var(--daam-ink-secondary);
+    }
+
+    .preview-label {
+      font-weight: 500;
+      letter-spacing: 0.01em;
+    }
+
+    .preview-segmented {
+      display: inline-flex;
+      padding: 2px;
+      border-radius: var(--daam-radius-pill);
+      background: rgba(128, 128, 128, 0.09);
+      border: 1px solid var(--daam-border-hairline);
+    }
+
+    .preview-seg-btn {
+      border: 0;
+      background: transparent;
+      color: var(--daam-ink-secondary);
+      font-family: var(--daam-font-ui);
+      font-size: 11px;
+      font-weight: 500;
+      padding: 4px 10px;
+      border-radius: var(--daam-radius-pill);
+      cursor: pointer;
+      transition: background-color 160ms ease, color 160ms ease,
+        box-shadow 160ms ease;
+    }
+
+    .preview-seg-btn[aria-pressed="true"] {
+      background: var(--daam-glass-active);
+      color: var(--daam-ink-primary);
+      box-shadow: 0 1px 3px rgba(0, 0, 0, 0.08);
+    }
+
+    /* Floating 360px Chrome Toolbar Popup Frame */
+    .daam-popup-stage {
+      width: 100%;
+      display: flex;
+      justify-content: center;
+    }
+
+    .daam-popup {
+      width: 360px;
+      max-width: 100%;
+      border-radius: var(--daam-radius-card);
+      background: var(--daam-glass-surface-strong);
+      border: 1px solid var(--daam-glass-border);
+      box-shadow: var(--daam-shadow-modal), var(--daam-specular-top);
+      -webkit-backdrop-filter: var(--daam-blur-strong);
+      backdrop-filter: var(--daam-blur-strong);
+      padding: 16px;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      position: relative;
+      transition: background-color 200ms ease, border-color 200ms ease,
+        box-shadow 200ms ease;
+    }
+
+    /* Header (clean — no theme toggle inside popup; inherits webapp daam-theme) */
+    .daam-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 8px;
+    }
+
+    .daam-brand {
+      display: inline-flex;
+      align-items: center;
+      gap: 7px;
+      color: var(--daam-ink-primary);
+      text-decoration: none;
+      user-select: none;
+    }
+
+    .daam-monogram {
+      width: 22px;
+      height: 22px;
+      flex-shrink: 0;
+      display: block;
+    }
+
+    .daam-wordmark {
+      font-family: var(--daam-font-display);
+      font-weight: 600;
+      font-size: 20px;
+      letter-spacing: -0.025em;
+      line-height: 1;
+      color: var(--daam-ink-primary);
+    }
+
+    .daam-active-pill {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      padding: 5px 10px;
+      border-radius: var(--daam-radius-pill);
+      background: var(--daam-glass-subtle);
+      border: 1px solid var(--daam-border-hairline);
+      font-size: 11px;
+      font-weight: 500;
+      color: var(--daam-ink-secondary);
+      white-space: nowrap;
+      line-height: 1;
+    }
+
+    .daam-active-dot {
+      width: 6px;
+      height: 6px;
+      border-radius: 9999px;
+      background: var(--daam-active-dot);
+      box-shadow: 0 0 0 3px var(--daam-active-dot-ring);
+      flex-shrink: 0;
+    }
+
+    .daam-tab:focus-visible,
+    .daam-chip:focus-visible,
+    .btn-dark-pill:focus-visible,
+    .btn-light-pill:focus-visible,
+    .daam-text-btn:focus-visible,
+    .daam-footer-link:focus-visible,
+    .preview-seg-btn:focus-visible {
+      outline: none;
+      box-shadow: 0 0 0 3px var(--daam-focus-ring);
+    }
+
+    /* Hero Search Pill — matched to webapp .search-shell + circular .btn-dark-pill */
+    .daam-search-form {
+      margin: 0;
+    }
+
+    .daam-search-shell {
+      height: 46px;
+      padding: 0 5px 0 14px;
+      border-radius: var(--daam-radius-pill);
+      background: var(--daam-glass-surface-strong);
+      border: 1px solid var(--daam-glass-border);
+      box-shadow: var(--daam-shadow-glass), var(--daam-specular-top);
+      -webkit-backdrop-filter: var(--daam-blur-search);
+      backdrop-filter: var(--daam-blur-search);
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      transition: border-color 180ms ease, box-shadow 180ms ease,
+        background-color 180ms ease;
+    }
+
+    .daam-search-shell:focus-within {
+      border-color: var(--daam-border-strong);
+      box-shadow: 0 0 0 4px var(--daam-focus-ring),
+        var(--daam-shadow-glass-hover), var(--daam-specular-top);
+    }
+
+    @keyframes emptySearchShake {
+      0%, 100% { transform: translateX(0); }
+      20% { transform: translateX(-6px); }
+      40% { transform: translateX(6px); }
+      60% { transform: translateX(-4px); }
+      80% { transform: translateX(4px); }
+    }
+
+    .daam-search-shell.is-shaking {
+      animation: emptySearchShake 350ms cubic-bezier(0.36, 0.07, 0.19, 0.97);
+    }
+
+    .daam-search-input {
+      flex: 1;
+      min-width: 0;
+      border: 0;
+      background: transparent;
+      color: var(--daam-ink-primary);
+      font-family: var(--daam-font-ui);
+      font-size: 13px;
+      font-weight: 400;
+      line-height: 1.2;
+      outline: none;
+      padding: 0;
+    }
+
+    .daam-search-input::placeholder {
+      color: var(--daam-ink-muted);
+    }
+
+    .daam-search-input::-webkit-search-cancel-button {
+      display: none;
+    }
+
+    /* Exact webapp circular .btn-dark-pill submit button */
+    .btn-dark-pill {
+      width: 36px;
+      height: 36px;
+      flex-shrink: 0;
+      border-radius: var(--daam-radius-pill);
+      border: 1px solid var(--daam-btn-primary-bg);
+      background-color: var(--daam-btn-primary-bg);
+      color: var(--daam-btn-primary-fg);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16),
+        0 6px 18px -4px rgba(12, 14, 20, 0.26);
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      padding: 0;
+      cursor: pointer;
+      transition: transform 180ms var(--daam-ease-spring), opacity 180ms ease,
+        box-shadow 180ms ease;
+    }
+
+    .btn-dark-pill:hover {
+      opacity: 0.92;
+      transform: translateY(-1px);
+    }
+
+    .btn-dark-pill:active {
+      transform: scale(0.96);
+    }
+
+    .btn-dark-pill svg {
+      width: 15px;
+      height: 15px;
+      color: var(--daam-btn-primary-fg);
+      display: block;
+    }
+
+    /* Exact webapp .btn-light-pill */
+    .btn-light-pill {
+      height: 32px;
+      padding: 0 13px;
+      border-radius: var(--daam-radius-pill);
+      background: var(--daam-btn-secondary-bg);
+      color: var(--daam-btn-secondary-fg);
+      border: 1px solid var(--daam-border-hairline);
+      box-shadow: var(--daam-specular-top), 0 2px 10px rgba(15, 23, 42, 0.06);
+      -webkit-backdrop-filter: var(--daam-blur-btn-light);
+      backdrop-filter: var(--daam-blur-btn-light);
+      font-family: var(--daam-font-ui);
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: 1;
+      text-decoration: none;
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      gap: 4px;
+      white-space: nowrap;
+      cursor: pointer;
+      transition: transform 180ms var(--daam-ease-spring),
+        background-color 180ms ease, border-color 180ms ease,
+        box-shadow 180ms ease;
+    }
+
+    .btn-light-pill:hover {
+      background: var(--daam-glass-active);
+      border-color: var(--daam-border-strong);
+      box-shadow: var(--daam-specular-top), 0 3px 10px rgba(15, 23, 42, 0.055);
+      transform: translateY(-1px);
+    }
+
+    .btn-light-pill:active {
+      transform: scale(0.98);
+    }
+
+    /* Category Segmented Pill Tabs */
+    .daam-tabs {
+      display: flex;
+      align-items: center;
+      gap: 2px;
+      padding: 3px;
+      border-radius: var(--daam-radius-pill);
+      background: var(--daam-glass-subtle);
+      border: 1px solid var(--daam-border-hairline);
+      box-shadow: inset 0 1px 2px rgba(15, 20, 32, 0.04),
+        var(--daam-specular-top);
+    }
+
+    .daam-tab {
+      flex: 1 1 auto;
+      border: 0;
+      background: transparent;
+      color: var(--daam-ink-secondary);
+      font-family: var(--daam-font-ui);
+      font-size: 11px;
+      font-weight: 500;
+      line-height: 1;
+      padding: 7px 6px;
+      border-radius: var(--daam-radius-pill);
+      white-space: nowrap;
+      cursor: pointer;
+      transition: background-color 180ms var(--daam-ease-spring),
+        color 160ms ease, box-shadow 180ms ease;
+    }
+
+    .daam-tab:hover {
+      color: var(--daam-ink-primary);
+    }
+
+    .daam-tab[aria-selected="true"] {
+      background: var(--daam-glass-active);
+      color: var(--daam-ink-primary);
+      font-weight: 600;
+      box-shadow: 0 2px 6px rgba(15, 20, 32, 0.09),
+        inset 0 1px 0 rgba(255, 255, 255, 0.55);
+    }
+
+    html[data-theme="dark"] .daam-tab[aria-selected="true"] {
+      box-shadow: 0 2px 8px rgba(0, 0, 0, 0.35),
+        inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    }
+
+    /* Store Chips Section */
+    .daam-stores-section {
+      display: flex;
+      flex-direction: column;
+      gap: 9px;
+    }
+
+    .daam-stores-meta {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 2px;
+    }
+
+    .daam-count-label {
+      font-size: 11.5px;
+      font-weight: 500;
+      color: var(--daam-ink-muted);
+      letter-spacing: 0.005em;
+    }
+
+    .daam-text-btn {
+      border: 0;
+      background: transparent;
+      color: var(--daam-ink-secondary);
+      font-family: var(--daam-font-ui);
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 2px 6px;
+      margin-right: -6px;
+      border-radius: var(--daam-radius-pill);
+      cursor: pointer;
+      transition: color 140ms ease, background-color 140ms ease;
+    }
+
+    .daam-text-btn:hover {
+      color: var(--daam-ink-primary);
+      background: var(--daam-glass-subtle);
+    }
+
+    .daam-chips-grid {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 7px;
+    }
+
+    .daam-chip {
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+      height: 32px;
+      padding: 0 12px;
+      border-radius: var(--daam-radius-pill);
+      border: 1px solid var(--daam-border-hairline);
+      background: var(--daam-btn-secondary-bg);
+      color: var(--daam-ink-secondary);
+      font-family: var(--daam-font-ui);
+      font-size: 12px;
+      font-weight: 500;
+      line-height: 1;
+      cursor: pointer;
+      box-shadow: var(--daam-specular-top);
+      transition: transform 150ms var(--daam-ease-spring),
+        background-color 160ms ease, border-color 160ms ease,
+        color 160ms ease, box-shadow 160ms ease;
+    }
+
+    .daam-chip:hover {
+      border-color: var(--daam-border-strong);
+      color: var(--daam-ink-primary);
+      transform: translateY(-1px);
+    }
+
+    .daam-chip:active {
+      transform: scale(0.97);
+    }
+
+    .daam-chip[aria-pressed="true"] {
+      background: var(--daam-btn-primary-bg);
+      border-color: var(--daam-btn-primary-bg);
+      color: var(--daam-btn-primary-fg);
+      box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14),
+        0 4px 12px -4px rgba(12, 14, 20, 0.25);
+    }
+
+    .daam-chip-check {
+      width: 12px;
+      height: 12px;
+      display: none;
+      flex-shrink: 0;
+    }
+
+    .daam-chip[aria-pressed="true"] .daam-chip-check {
+      display: block;
+    }
+
+    /* Quiet Footer */
+    .daam-footer {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding-top: 10px;
+      border-top: 1px solid var(--daam-border-hairline);
+    }
+
+    .daam-footer-link {
+      background: transparent;
+      border: 0;
+      font-family: var(--daam-font-ui);
+      font-size: 11.5px;
+      font-weight: 500;
+      line-height: inherit;
+      color: var(--daam-ink-muted);
+      text-decoration: none;
+      border-radius: 6px;
+      padding: 2px 3px;
+      margin: -2px -3px;
+      cursor: pointer;
+      transition: color 140ms ease;
+    }
+
+    .daam-footer-link:hover {
+      color: var(--daam-ink-primary);
+    }
+
+    /* Quiet 2-second floating monochrome toast (standalone HTML preview only) */
+    .daam-toast {
+      position: fixed;
+      left: 50%;
+      bottom: 24px;
+      transform: translateX(-50%) translateY(10px);
+      padding: 9px 16px;
+      border-radius: var(--daam-radius-pill);
+      background: var(--daam-btn-primary-bg);
+      color: var(--daam-btn-primary-fg);
+      font-family: var(--daam-font-ui);
+      font-size: 12px;
+      font-weight: 500;
+      white-space: nowrap;
+      max-width: calc(100vw - 32px);
+      overflow: hidden;
+      text-overflow: ellipsis;
+      box-shadow: 0 12px 30px -10px rgba(0, 0, 0, 0.35);
+      opacity: 0;
+      pointer-events: none;
+      transition: opacity 180ms ease, transform 220ms var(--daam-ease-spring);
+      z-index: 50;
+    }
+
+    .daam-toast.is-visible {
+      opacity: 1;
+      transform: translateX(-50%) translateY(0);
+    }
+
+    @media (prefers-reduced-motion: reduce) {
+      *,
+      *::before,
+      *::after {
+        transition-duration: 0.01ms !important;
+        animation-duration: 0.01ms !important;
+      }
+    }
+  </style>
+</head>
+<body>
+  <!-- =====================================================================
+       MARKUP
+       Note for Omkar: All dev/scraper controls (Fetch Page, Show selector
+       outlines, local contribution counter, sync error banners, debug
+       snapshot controls) belong strictly behind `import.meta.env.DEV` and
+       MUST NOT appear in the user-facing popup.
+       ===================================================================== -->
+
+  <!-- Tiny preview-only Light/Dark backdrop toggle (removed in production WXT) -->
+  <div class="preview-toolbar" aria-label="Prototype preview controls">
+    <span class="preview-label">Preview</span>
+    <div class="preview-segmented" role="group" aria-label="Theme preview">
+      <button
+        type="button"
+        class="preview-seg-btn"
+        data-set-theme="light"
+        aria-pressed="true"
+      >
+        Light
+      </button>
+      <button
+        type="button"
+        class="preview-seg-btn"
+        data-set-theme="dark"
+        aria-pressed="false"
+      >
+        Dark
+      </button>
+    </div>
+  </div>
+
+  <div class="daam-popup-stage">
+    <main class="daam-popup" aria-label="Daam Search Hub">
+      <!-- Header -->
+      <header class="daam-header">
+        <a
+          class="daam-brand"
+          id="daam-brand-link"
+          href="https://daam.shop"
+          target="_blank"
+          rel="noopener noreferrer"
+          aria-label="Daam"
+        >
+          <!-- Daam Inline SVG Monogram: Playfair-style D + 3-segment downward zigzag + dot strictly inside hollow counter -->
+          <svg
+            class="daam-monogram"
+            viewBox="0 0 36 36"
+            fill="none"
+            xmlns="http://www.w3.org/2000/svg"
+            aria-hidden="true"
+          >
+            <path
+              fill-rule="evenodd"
+              clip-rule="evenodd"
+              d="M4 4.2H18C27.2 4.2 32.5 9.8 32.5 18C32.5 26.2 27.2 31.8 18 31.8H4V30.6C5.5 30.6 6.2 29.8 6.2 28.2V7.8C6.2 6.2 5.5 5.4 4 5.4V4.2ZM10.8 5.5V30.5H17.6C23.8 30.5 27.7 25.8 27.7 18C27.7 10.2 23.8 5.5 17.6 5.5H10.8Z"
+              fill="currentColor"
+            />
+            <polyline
+              points="13.5,13.5 16.9,18.8 19.7,15.4 22.9,22.8"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            />
+            <circle cx="22.9" cy="22.8" r="1.8" fill="currentColor" />
+          </svg>
+          <span class="daam-wordmark">Daam</span>
+        </a>
+
+        <span class="daam-active-pill" title="Active store tab">
+          <span class="daam-active-dot" aria-hidden="true"></span>
+          <span>Active on Amazon.in</span>
+        </span>
+      </header>
+
+      <!-- Universal Search Pill (exact webapp hero .search-shell + circular .btn-dark-pill) -->
+      <form class="daam-search-form" id="daam-search-form" autocomplete="off">
+        <div class="daam-search-shell" id="daam-search-shell">
+          <input
+            id="daam-search-input"
+            class="daam-search-input"
+            type="search"
+            placeholder="Search across 2 stores..."
+            aria-label="Search query across selected stores"
+          />
+          <button
+            type="submit"
+            class="btn-dark-pill"
+            id="daam-search-submit"
+            aria-label="Search selected stores"
+          >
+            <svg
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2.2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+              aria-hidden="true"
+            >
+              <circle cx="11" cy="11" r="7" />
+              <path d="m20 20-3.5-3.5" />
+            </svg>
+          </button>
+        </div>
+      </form>
+
+      <!-- Category Segmented Pill Tabs -->
+      <div
+        class="daam-tabs"
+        role="tablist"
+        aria-label="Store categories"
+        id="daam-category-tabs"
+      ></div>
+
+      <!-- Selectable Store Chips -->
+      <section class="daam-stores-section" aria-label="Store selection">
+        <div class="daam-stores-meta">
+          <span class="daam-count-label" id="daam-count-label">2 of 2 selected</span>
+          <button type="button" class="daam-text-btn" id="daam-toggle-all">
+            Clear all
+          </button>
+        </div>
+        <div class="daam-chips-grid" id="daam-chips-grid"></div>
+      </section>
+
+      <!-- Quiet Footer -->
+      <footer class="daam-footer">
+        <button
+          type="button"
+          class="daam-footer-link"
+          id="daam-report-link"
+        >
+          Report issue
+        </button>
+        <a
+          class="btn-light-pill"
+          id="daam-open-app-link"
+          href="https://daam.shop"
+          target="_blank"
+          rel="noopener noreferrer"
+        >
+          Open Daam ↗
+        </a>
+      </footer>
+    </main>
+  </div>
+
+  <!-- Quiet floating toast shown only in standalone HTML preview -->
+  <div class="daam-toast" id="daam-toast" role="status" aria-live="polite"></div>
+
+  <script>
+    /* =====================================================================
+       STORE_URLS — Live Marketplace Search URL Templates
+       Swap DAAM_APP_URL in one line for local/staging/prod environments.
+       ===================================================================== */
+    const DAAM_APP_URL = "https://daam.shop";
+
+    const STORE_CATEGORIES = [
+      {
+        id: "ecommerce",
+        label: "E-commerce",
+        defaultSelected: ["amazon", "flipkart"],
+        stores: [
+          {
+            id: "amazon",
+            name: "Amazon",
+            buildUrl: (q) => `https://www.amazon.in/s?k=${encodeURIComponent(q)}`,
+          },
+          {
+            id: "flipkart",
+            name: "Flipkart",
+            buildUrl: (q) =>
+              `https://www.flipkart.com/search?q=${encodeURIComponent(q)}`,
+          },
+        ],
+      },
+      {
+        id: "quick-commerce",
+        label: "Quick Commerce",
+        // Default 4 of 6 selected to avoid accidentally opening 6 tabs at once
+        defaultSelected: ["zepto", "instamart", "blinkit", "bigbasket"],
+        stores: [
+          {
+            id: "zepto",
+            name: "Zepto",
+            buildUrl: (q) =>
+              `https://www.zeptonow.com/search?query=${encodeURIComponent(q)}`,
+          },
+          {
+            id: "instamart",
+            name: "Instamart",
+            buildUrl: (q) =>
+              `https://www.swiggy.com/instamart/search?custom_back=true&query=${encodeURIComponent(q)}`,
+          },
+          {
+            id: "blinkit",
+            name: "Blinkit",
+            buildUrl: (q) => `https://blinkit.com/s/?q=${encodeURIComponent(q)}`,
+          },
+          {
+            id: "bigbasket",
+            name: "BigBasket",
+            buildUrl: (q) =>
+              `https://www.bigbasket.com/ps/?q=${encodeURIComponent(q)}`,
+          },
+          {
+            id: "flipkart-minutes",
+            name: "Flipkart Minutes",
+            // Encoded originalUrl with + spaces matching live Flipkart Minutes URL
+            buildUrl: (q) => {
+              const inner = `/search?q=${encodeURIComponent(q).replace(/%20/g, "+")}&marketplace=HYPERLOCAL`;
+              return `https://www.flipkart.com/flipkart-minutes-store?marketplace=HYPERLOCAL&originalUrl=${encodeURIComponent(inner)}`;
+            },
+          },
+          {
+            id: "amazon-now",
+            name: "Amazon Now",
+            // Double-encoded searchKeyword matching live Amazon Tez URL
+            buildUrl: (q) =>
+              `https://www.amazon.in/tez/browse/search?qcbrand=qqfsWw9RkO&searchKeyword=${encodeURIComponent(encodeURIComponent(q))}`,
+          },
+        ],
+      },
+      {
+        id: "pharma",
+        label: "Pharma",
+        defaultSelected: ["tata-1mg-pharma", "pharmeasy-pharma"],
+        stores: [
+          {
+            id: "tata-1mg-pharma",
+            name: "Tata 1mg",
+            buildUrl: (q) =>
+              `https://www.1mg.com/search/all?name=${encodeURIComponent(q)}`,
+          },
+          {
+            id: "pharmeasy-pharma",
+            name: "PharmEasy",
+            buildUrl: (q) =>
+              `https://pharmeasy.in/search/all?name=${encodeURIComponent(q)}`,
+          },
+          {
+            id: "truemeds-pharma",
+            name: "Truemeds",
+            buildUrl: (q) =>
+              `https://www.truemeds.in/search/${encodeURIComponent(q)}`,
+          },
+          {
+            id: "netmeds",
+            name: "Netmeds",
+            buildUrl: (q) =>
+              `https://www.netmeds.com/products?q=${encodeURIComponent(q)}`,
+          },
+        ],
+      },
+      {
+        id: "lab-tests",
+        label: "Lab Tests",
+        // Truemeds Labs is app/WhatsApp-only and omitted from desktop web search unless replaced with Apollo 24|7.
+        defaultSelected: ["tata-1mg-labs", "pharmeasy-labs"],
+        stores: [
+          {
+            id: "tata-1mg-labs",
+            name: "Tata 1mg",
+            // SPA hash handoff for WXT content-script auto-fill
+            buildUrl: (q) =>
+              `https://www.1mg.com/labs/#daam_q=${encodeURIComponent(q)}`,
+          },
+          {
+            id: "pharmeasy-labs",
+            name: "PharmEasy",
+            buildUrl: (q) =>
+              `https://pharmeasy.in/diagnostics/search/all?q=${encodeURIComponent(q)}`,
+          },
+          {
+            id: "orangelabs",
+            name: "OrangeLabs",
+            // Note for Omkar: city-slugged modal + hash handoff; map city slug from user PIN/profile (default: mumbai).
+            buildUrl: (q) =>
+              `https://www.orangehealth.in/lab-tests-mumbai?search=test#daam_q=${encodeURIComponent(q)}`,
+          },
+        ],
+      },
+    ];
+
+    /* =====================================================================
+       LOGIC — State, Persistence, Blank-Search Shake & Tab-Group Launch
+       Note for Omkar: Store chip states sync 1:1 with the webapp Profile's
+       Connected Stores via `chrome.storage.local` + webapp bridge (single
+       source of truth). Theme (`daam-theme`) also syncs from Profile via
+       `chrome.storage.local`. Swap localStorage helpers below to
+       `storage.defineItem` / `chrome.storage.local.get/set`.
+       ===================================================================== */
+    const STORAGE_KEYS = {
+      theme: "daam-theme",
+      activeCategory: "daam-popup-category",
+      selections: "daam-popup-selections",
+    };
+
+    const CHECK_ICON_SVG = `
+      <svg class="daam-chip-check" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3.5 8.5 6.5 11.5 12.5 5" />
+      </svg>`;
+
+    const dom = {
+      root: document.documentElement,
+      previewThemeBtns: Array.from(
+        document.querySelectorAll("[data-set-theme]")
+      ),
+      brandLink: document.getElementById("daam-brand-link"),
+      reportLink: document.getElementById("daam-report-link"),
+      openAppLink: document.getElementById("daam-open-app-link"),
+      form: document.getElementById("daam-search-form"),
+      searchShell: document.getElementById("daam-search-shell"),
+      input: document.getElementById("daam-search-input"),
+      tabs: document.getElementById("daam-category-tabs"),
+      countLabel: document.getElementById("daam-count-label"),
+      toggleAll: document.getElementById("daam-toggle-all"),
+      chipsGrid: document.getElementById("daam-chips-grid"),
+      toast: document.getElementById("daam-toast"),
+    };
+
+    let toastTimer = null;
+
+    function readStorage(key, fallback) {
+      try {
+        const raw = window.localStorage.getItem(key);
+        return raw ? JSON.parse(raw) : fallback;
+      } catch {
+        return fallback;
+      }
+    }
+
+    function writeStorage(key, value) {
+      try {
+        window.localStorage.setItem(key, JSON.stringify(value));
+      } catch {
+        // Ignore storage errors in restricted preview contexts
+      }
+    }
+
+    function buildDefaultSelections() {
+      const map = {};
+      for (const cat of STORE_CATEGORIES) {
+        map[cat.id] = [...cat.defaultSelected];
+      }
+      return map;
+    }
+
+    function loadSelections() {
+      const defaults = buildDefaultSelections();
+      const saved = readStorage(STORAGE_KEYS.selections, null);
+      if (!saved || typeof saved !== "object") {
+        return defaults;
+      }
+      const hydrated = {};
+      for (const cat of STORE_CATEGORIES) {
+        const validIds = new Set(cat.stores.map((s) => s.id));
+        const list = saved[cat.id];
+        hydrated[cat.id] = Array.isArray(list)
+          ? list.filter((id) => validIds.has(id))
+          : [...cat.defaultSelected];
+      }
+      return hydrated;
+    }
+
+    const state = {
+      theme: readStorage(STORAGE_KEYS.theme, "light") === "dark" ? "dark" : "light",
+      activeCategoryId: STORE_CATEGORIES.some(
+        (c) => c.id === readStorage(STORAGE_KEYS.activeCategory, "ecommerce")
+      )
+        ? readStorage(STORAGE_KEYS.activeCategory, "ecommerce")
+        : "ecommerce",
+      selections: loadSelections(),
+    };
+
+    function getActiveCategory() {
+      return (
+        STORE_CATEGORIES.find((c) => c.id === state.activeCategoryId) ||
+        STORE_CATEGORIES[0]
+      );
+    }
+
+    function getSelectedStores() {
+      const category = getActiveCategory();
+      const selectedIds = new Set(state.selections[category.id] || []);
+      return category.stores.filter((store) => selectedIds.has(store.id));
+    }
+
+    function applyTheme(nextTheme) {
+      state.theme = nextTheme === "dark" ? "dark" : "light";
+      dom.root.setAttribute("data-theme", state.theme);
+      for (const btn of dom.previewThemeBtns) {
+        btn.setAttribute(
+          "aria-pressed",
+          String(btn.getAttribute("data-set-theme") === state.theme)
+        );
+      }
+      writeStorage(STORAGE_KEYS.theme, state.theme);
+    }
+
+    function shakeSearchShell() {
+      dom.searchShell.classList.remove("is-shaking");
+      void dom.searchShell.offsetWidth;
+      dom.searchShell.classList.add("is-shaking");
+      dom.input.focus();
+    }
+
+    function showToast(message) {
+      if (toastTimer) {
+        window.clearTimeout(toastTimer);
+      }
+      dom.toast.textContent = message;
+      dom.toast.classList.add("is-visible");
+      toastTimer = window.setTimeout(() => {
+        dom.toast.classList.remove("is-visible");
+        toastTimer = null;
+      }, 2000);
+    }
+
+    async function launchMarketplaceSearch(query, urls) {
+      const groupTitle = `Daam · ${query}`;
+
+      if (
+        typeof chrome !== "undefined" &&
+        chrome?.tabs?.create &&
+        chrome?.tabs?.group
+      ) {
+        const createdTabs = await Promise.all(
+          urls.map((url) => chrome.tabs.create({ url, active: false }))
+        );
+        const tabIds = createdTabs
+          .map((tab) => tab.id)
+          .filter((id) => typeof id === "number");
+        if (tabIds.length > 0) {
+          const groupId = await chrome.tabs.group({ tabIds });
+          if (chrome?.tabGroups?.update) {
+            await chrome.tabGroups.update(groupId, {
+              title: groupTitle,
+              color: "grey",
+            });
+          }
+        }
+        window.close();
+        return;
+      }
+
+      // Standalone HTML preview fallback
+      const storeWord = urls.length === 1 ? "store" : "stores";
+      for (const url of urls) {
+        window.open(url, "_blank", "noopener,noreferrer");
+      }
+      showToast(`Launching ${urls.length} ${storeWord} · ${groupTitle}`);
+    }
+
+    function renderTabs() {
+      dom.tabs.innerHTML = "";
+      for (const cat of STORE_CATEGORIES) {
+        const btn = document.createElement("button");
+        btn.type = "button";
+        btn.className = "daam-tab";
+        btn.setAttribute("role", "tab");
+        btn.setAttribute(
+          "aria-selected",
+          String(cat.id === state.activeCategoryId)
+        );
+        btn.textContent = cat.label;
+        btn.addEventListener("click", () => {
+          if (state.activeCategoryId === cat.id) return;
+          state.activeCategoryId = cat.id;
+          writeStorage(STORAGE_KEYS.activeCategory, cat.id);
+          renderTabs();
+          renderStores();
+        });
+        dom.tabs.appendChild(btn);
+      }
+    }
+
+    function updateSummary() {
+      const category = getActiveCategory();
+      const total = category.stores.length;
+      const selectedCount = (state.selections[category.id] || []).length;
+      const storeWord = selectedCount === 1 ? "store" : "stores";
+
+      dom.countLabel.textContent = `${selectedCount} of ${total} selected`;
+      dom.toggleAll.textContent =
+        selectedCount === total ? "Clear all" : "Select all";
+
+      dom.input.placeholder =
+        selectedCount > 0
+          ? `Search across ${selectedCount} ${storeWord}...`
+          : "Select at least 1 store...";
+    }
+
+    function renderStores() {
+      const category = getActiveCategory();
+      const selectedSet = new Set(state.selections[category.id] || []);
+      dom.chipsGrid.innerHTML = "";
+
+      for (const store of category.stores) {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.className = "daam-chip";
+        chip.setAttribute("aria-pressed", String(selectedSet.has(store.id)));
+        chip.innerHTML = `${CHECK_ICON_SVG}<span>${store.name}</span>`;
+        chip.addEventListener("click", () => {
+          const next = new Set(state.selections[category.id] || []);
+          if (next.has(store.id)) {
+            next.delete(store.id);
+          } else {
+            next.add(store.id);
+          }
+          state.selections[category.id] = Array.from(next);
+          writeStorage(STORAGE_KEYS.selections, state.selections);
+          chip.setAttribute("aria-pressed", String(next.has(store.id)));
+          updateSummary();
+        });
+        dom.chipsGrid.appendChild(chip);
+      }
+
+      updateSummary();
+    }
+
+    // Wire DAAM_APP_URL links from single constant
+    dom.brandLink.href = DAAM_APP_URL;
+    dom.openAppLink.href = DAAM_APP_URL;
+
+    // Events
+    for (const btn of dom.previewThemeBtns) {
+      btn.addEventListener("click", () => {
+        applyTheme(btn.getAttribute("data-set-theme"));
+      });
+    }
+
+    dom.searchShell.addEventListener("animationend", () => {
+      dom.searchShell.classList.remove("is-shaking");
+    });
+
+    dom.toggleAll.addEventListener("click", () => {
+      const category = getActiveCategory();
+      const currentCount = (state.selections[category.id] || []).length;
+      state.selections[category.id] =
+        currentCount === category.stores.length
+          ? []
+          : category.stores.map((s) => s.id);
+      writeStorage(STORAGE_KEYS.selections, state.selections);
+      renderStores();
+    });
+
+    dom.form.addEventListener("submit", (event) => {
+      event.preventDefault();
+      const query = dom.input.value.trim();
+      const selectedStores = getSelectedStores();
+      if (!query || selectedStores.length === 0) {
+        shakeSearchShell();
+        return;
+      }
+      const urls = selectedStores.map((store) => store.buildUrl(query));
+      void launchMarketplaceSearch(query, urls);
+    });
+
+    // Initial render
+    applyTheme(state.theme);
+    renderTabs();
+    renderStores();
+  </script>
+</body>
+</html>

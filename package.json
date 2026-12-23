@@ -19,6 +19,9 @@
 		"db:migrate": "pnpm --filter @daam/web db:migrate",
 		"db:push": "pnpm --filter @daam/web db:push",
 		"db:seed": "pnpm --filter @daam/web db:seed",
+		"db:seed:local": "node local-db/seed.mjs",
+		"frontend:dev": "pnpm --dir frontend dev",
+		"frontend:build": "pnpm --dir frontend build",
 		"zip": "pnpm --filter @daam/extension zip",
 		"zip:firefox": "pnpm --filter @daam/extension zip:firefox"
 	},
