@@ -54,6 +54,14 @@ const selectorDebugEnabled = van.state(false);
 const localContributions = van.state(0);
 const globalStats = van.state<StatsResponse | null>(null);
 const { main, header, div, span, button, footer, section, label, input } = van.tags;
+let disposed = false;
+
+window.addEventListener("pagehide", () => {
+	disposed = true;
+});
+window.addEventListener("unload", () => {
+	disposed = true;
+});
 
 function icon(node: IconNode, className = ""): SVGElement {
 	const svg = createElement(node, {
@@ -324,6 +332,9 @@ async function inspectActiveTab(
 	manualFetch = false,
 	clearRemoteConfigCache = false,
 ): Promise<void> {
+	if (disposed) {
+		return;
+	}
 	loading.val = true;
 	model.val = { ...model.val, error: undefined };
 	try {
@@ -333,14 +344,21 @@ async function inspectActiveTab(
 		const result: unknown = await browser.runtime.sendMessage({
 			type: manualFetch ? "TRIGGER_MANUAL_FETCH" : "INSPECT_ACTIVE_TAB",
 		});
+		if (disposed) {
+			return;
+		}
 		if (!isPageDiagnostic(result)) {
 			throw new Error("The active page could not be classified.");
 		}
 		model.val = { ...model.val, diagnostic: result };
 	} catch {
-		model.val = { ...model.val, error: "Unable to inspect this page" };
+		if (!disposed) {
+			model.val = { ...model.val, error: "Unable to inspect this page" };
+		}
 	} finally {
-		loading.val = false;
+		if (!disposed) {
+			loading.val = false;
+		}
 	}
 }
 
@@ -426,29 +444,46 @@ van.add(
 );
 
 async function loadSelectorDebugSetting(): Promise<void> {
-	if (!import.meta.env.DEV) {
+	if (!import.meta.env.DEV || disposed) {
 		return;
 	}
 	try {
 		const stored = await browser.storage.local.get(SELECTOR_DEBUG_KEY);
-		selectorDebugEnabled.val = stored[SELECTOR_DEBUG_KEY] === true;
+		if (!disposed) {
+			selectorDebugEnabled.val = stored[SELECTOR_DEBUG_KEY] === true;
+		}
 	} catch {
-		selectorDebugEnabled.val = false;
+		if (!disposed) {
+			selectorDebugEnabled.val = false;
+		}
 	}
 }
 
 async function loadSyncStatus(): Promise<void> {
+	if (disposed) {
+		return;
+	}
 	try {
 		const stored = await browser.storage.local.get("daam_sync_status");
-		updateSyncStatus(stored.daam_sync_status as SyncStatus | undefined);
+		if (!disposed) {
+			updateSyncStatus(stored.daam_sync_status as SyncStatus | undefined);
+		}
 	} catch {
-		model.val = { ...model.val, error: "Unable to read sync status" };
+		if (!disposed) {
+			model.val = { ...model.val, error: "Unable to read sync status" };
+		}
 	}
 }
 
 async function loadLocalContributions(): Promise<void> {
+	if (disposed) {
+		return;
+	}
 	try {
 		const stored = await browser.storage.local.get(USER_CONTRIBUTIONS_KEY);
+		if (disposed) {
+			return;
+		}
 		const value = stored[USER_CONTRIBUTIONS_KEY];
 		if (
 			value !== undefined &&
@@ -458,22 +493,34 @@ async function loadLocalContributions(): Promise<void> {
 		}
 		localContributions.val = value === undefined ? 0 : value;
 	} catch {
-		model.val = { ...model.val, error: "Unable to read contribution count" };
+		if (!disposed) {
+			model.val = { ...model.val, error: "Unable to read contribution count" };
+		}
 	}
 }
 
 async function loadGlobalStats(): Promise<void> {
+	if (disposed) {
+		return;
+	}
 	try {
 		const result: unknown = await browser.runtime.sendMessage({
 			type: "FETCH_GLOBAL_STATS",
 		});
-		globalStats.val = isStatsResponse(result) ? result : null;
+		if (!disposed) {
+			globalStats.val = isStatsResponse(result) ? result : null;
+		}
 	} catch {
-		globalStats.val = null;
+		if (!disposed) {
+			globalStats.val = null;
+		}
 	}
 }
 
 function updateSyncStatus(status?: SyncStatus): void {
+	if (disposed) {
+		return;
+	}
 	if (status?.stage === "pushed") {
 		const remaining = 15_000 - (Date.now() - status.updatedAt);
 		if (remaining <= 0) {
@@ -481,7 +528,7 @@ function updateSyncStatus(status?: SyncStatus): void {
 			return;
 		}
 		setTimeout(() => {
-			if (model.val.syncStatus?.updatedAt === status.updatedAt) {
+			if (!disposed && model.val.syncStatus?.updatedAt === status.updatedAt) {
 				model.val = { ...model.val, syncStatus: undefined };
 			}
 		}, remaining);
@@ -490,7 +537,7 @@ function updateSyncStatus(status?: SyncStatus): void {
 }
 
 browser.storage.onChanged.addListener((changes, areaName) => {
-	if (areaName !== "local") {
+	if (disposed || areaName !== "local") {
 		return;
 	}
 	if (changes.daam_sync_status) {

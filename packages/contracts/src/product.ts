@@ -26,6 +26,21 @@ export interface ProductSignals {
 	reviewCount?: number | null;
 }
 
+export const ProductAttributesSchema = z
+	.object({
+		packSize: z.string().trim().min(1).max(64).optional(),
+		unitQty: z.number().positive().max(100_000).optional(),
+		unit: z.enum(["g", "kg", "ml", "l", "pcs", "tabs", "caps", "strips", "tests"]).optional(),
+		saltComposition: z.string().trim().min(1).max(160).optional(),
+		parameterCount: z.number().int().positive().max(1000).optional(),
+		reportHours: z.number().positive().max(720).optional(),
+		labPartner: z.string().trim().min(1).max(64).optional(),
+		subStore: z.string().trim().min(1).max(48).optional(),
+	})
+	.strict();
+
+export type ProductAttributes = z.infer<typeof ProductAttributesSchema>;
+
 export interface ProductPayload extends ProductSignals {
 	platform: StorePlatform;
 	productId: string;
@@ -39,6 +54,7 @@ export interface ProductPayload extends ProductSignals {
 	sellerId?: string | null;
 	imageHash?: string;
 	locationKey?: string;
+	attributes?: ProductAttributes;
 	extractionMethod: ExtractionMethod;
 	timestamp: number;
 }
@@ -74,6 +90,7 @@ export const ProductPayloadSchema = z
 		reviewCount: nullableOptionalNonNegativeInteger,
 		imageHash: z.string().regex(/^[0-9a-f]{16}$/i).optional(),
 		locationKey: LocationKeySchema.optional(),
+		attributes: ProductAttributesSchema.optional(),
 		extractionMethod: z.enum(["ld_json", "main_state", "dom_selector"]),
 		timestamp: z.number().finite().positive(),
 	})
@@ -200,6 +217,7 @@ export const ProductIngestItemSchema = z.object({
 	source: z.enum(["pdp", "search", "carousel"]).default("pdp"),
 	isSponsored: z.boolean().optional(),
 	locationKey: LocationKeySchema.optional(),
+	attributes: ProductAttributesSchema.optional(),
 });
 
 export type ProductIngestItem = z.input<typeof ProductIngestItemSchema>;

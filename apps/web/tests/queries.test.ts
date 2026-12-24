@@ -127,7 +127,7 @@ describe("getPriceHistorySnapshotDecision", () => {
 		).toBe("insert");
 	});
 
-	it("rejects >15% sudden price drops as anomaly", () => {
+	it("rejects >15% sudden price drops as anomaly for ecommerce", () => {
 		const latest = makeLatest({ dealPrice: 1000 });
 		expect(
 			getPriceHistorySnapshotDecision(latest, {
@@ -144,6 +144,58 @@ describe("getPriceHistorySnapshotDecision", () => {
 				inStock: true,
 			}),
 		).toBe("insert");
+	});
+
+	it("applies vertical-aware price-drop thresholds for quick_commerce, pharma, and lab_test", () => {
+		const latest = makeLatest({ dealPrice: 1000 });
+
+		// quick_commerce: accepts 30% drop, rejects >40%
+		expect(
+			getPriceHistorySnapshotDecision(
+				latest,
+				{ dealPrice: 700, mrp: 1500, inStock: true },
+				"quick_commerce",
+			),
+		).toBe("insert");
+		expect(
+			getPriceHistorySnapshotDecision(
+				latest,
+				{ dealPrice: 550, mrp: 1500, inStock: true },
+				"quick_commerce",
+			),
+		).toBe("anomaly");
+
+		// pharma: accepts 30% drop, rejects >35%
+		expect(
+			getPriceHistorySnapshotDecision(
+				latest,
+				{ dealPrice: 700, mrp: 1500, inStock: true },
+				"pharma",
+			),
+		).toBe("insert");
+		expect(
+			getPriceHistorySnapshotDecision(
+				latest,
+				{ dealPrice: 600, mrp: 1500, inStock: true },
+				"pharma",
+			),
+		).toBe("anomaly");
+
+		// lab_test: accepts 55% drop, rejects >65%
+		expect(
+			getPriceHistorySnapshotDecision(
+				latest,
+				{ dealPrice: 450, mrp: 1500, inStock: true },
+				"lab_test",
+			),
+		).toBe("insert");
+		expect(
+			getPriceHistorySnapshotDecision(
+				latest,
+				{ dealPrice: 300, mrp: 1500, inStock: true },
+				"lab_test",
+			),
+		).toBe("anomaly");
 	});
 });
 

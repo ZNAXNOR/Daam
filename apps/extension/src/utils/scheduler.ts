@@ -161,16 +161,24 @@ export function createLoadMonitor(backoffMs = LONGTASK_BACKOFF_MS): LoadMonitor 
 		if (disposed) {
 			return;
 		}
-		busyUntil = Date.now() + backoffMs;
+		const now = Date.now();
+		const nextBusyUntil = now + backoffMs;
+		if (nextBusyUntil <= busyUntil && backoffTimer !== null) {
+			return;
+		}
+		busyUntil = Math.max(busyUntil, nextBusyUntil);
 		if (backoffTimer !== null) {
 			clearTimeout(backoffTimer);
 		}
+		const remaining = Math.max(0, busyUntil - now);
 		backoffTimer = setTimeout(() => {
 			backoffTimer = null;
 			if (Date.now() >= busyUntil) {
 				flushWaiters();
+			} else {
+				markBusy();
 			}
-		}, backoffMs);
+		}, remaining);
 	};
 
 	if (typeof PerformanceObserver !== "undefined") {
@@ -311,15 +319,30 @@ export function createVisibilityGate(): VisibilityGate {
 	};
 }
 
+const INPUT_PENDING_BACKOFF_MS = [32, 64, 100] as const;
+
+function sleepMacrotask(delayMs: number, signal?: AbortSignal): Promise<void> {
+	if (signal?.aborted) {
+		return Promise.resolve();
+	}
+	return new Promise<void>((resolve) => {
+		const timer = setTimeout(() => {
+			signal?.removeEventListener("abort", onAbort);
+			resolve();
+		}, delayMs);
+		const onAbort = (): void => {
+			clearTimeout(timer);
+			resolve();
+		};
+		signal?.addEventListener("abort", onAbort, { once: true });
+	});
+}
+
 export async function yieldToBrowser(signal?: AbortSignal): Promise<void> {
 	if (signal?.aborted) {
 		return;
 	}
 	const schedulerApi = getSchedulerApi();
-	if (typeof schedulerApi?.yield === "function") {
-		await schedulerApi.yield();
-		return;
-	}
 	if (typeof schedulerApi?.postTask === "function") {
 		try {
 			await schedulerApi.postTask(() => undefined, {
@@ -481,24 +504,34 @@ export async function runInBackgroundSlices(
 ): Promise<void> {
 	const budgetMs = options.budgetMs ?? FRAME_BUDGET_MS;
 	const { interaction, loadMonitor, visibility, signal, onSliceComplete } = options;
+	let inputPendingAttempt = 0;
 
 	while (!signal?.aborted) {
 		if (visibility && !visibility.isVisible) {
+			inputPendingAttempt = 0;
 			await visibility.waitForVisible(signal);
 			continue;
 		}
 		if (interaction?.isUserInteracting) {
+			inputPendingAttempt = 0;
 			await interaction.waitForCooldown(signal);
 			continue;
 		}
 		if (loadMonitor?.isHostBusy()) {
+			inputPendingAttempt = 0;
 			await loadMonitor.waitForQuietHost(signal);
 			continue;
 		}
 		if (isInputPending()) {
-			await yieldToBrowser(signal);
+			const backoff =
+				INPUT_PENDING_BACKOFF_MS[
+					Math.min(inputPendingAttempt, INPUT_PENDING_BACKOFF_MS.length - 1)
+				] ?? 100;
+			inputPendingAttempt += 1;
+			await sleepMacrotask(backoff, signal);
 			continue;
 		}
+		inputPendingAttempt = 0;
 
 		let hasMore = false;
 		await runPriorityTask(
@@ -624,6 +657,7 @@ export function createExtensionScheduler(): ExtensionScheduler {
 					continue;
 				}
 				if (lane !== "P0") {
+					let inputPendingAttempt = 0;
 					while (
 						!disposed &&
 						!item.signal?.aborted &&
@@ -633,13 +667,24 @@ export function createExtensionScheduler(): ExtensionScheduler {
 							isInputPending())
 					) {
 						if (!visibility.isVisible) {
+							inputPendingAttempt = 0;
 							await visibility.waitForVisible(item.signal);
 						} else if (interaction.isUserInteracting) {
+							inputPendingAttempt = 0;
 							await interaction.waitForCooldown(item.signal);
 						} else if (loadMonitor.isHostBusy()) {
+							inputPendingAttempt = 0;
 							await loadMonitor.waitForQuietHost(item.signal);
 						} else {
-							await yieldToBrowser(item.signal);
+							const backoff =
+								INPUT_PENDING_BACKOFF_MS[
+									Math.min(
+										inputPendingAttempt,
+										INPUT_PENDING_BACKOFF_MS.length - 1,
+									)
+								] ?? 100;
+							inputPendingAttempt += 1;
+							await sleepMacrotask(backoff, item.signal);
 						}
 					}
 					if (disposed || item.signal?.aborted) {
@@ -711,12 +756,51 @@ export function createExtensionScheduler(): ExtensionScheduler {
 	): Promise<void> => {
 		const budgetMs = options.budgetMs ?? FRAME_BUDGET_MS;
 		const signal = combineSignals(laneControllers[priority].signal, options.signal);
+		let inputPendingAttempt = 0;
 
 		while (!disposed && !signal.aborted) {
+			if (!visibility.isVisible) {
+				inputPendingAttempt = 0;
+				await visibility.waitForVisible(signal);
+				continue;
+			}
+			if (interaction.isUserInteracting) {
+				inputPendingAttempt = 0;
+				await interaction.waitForCooldown(signal);
+				continue;
+			}
+			if (loadMonitor.isHostBusy()) {
+				inputPendingAttempt = 0;
+				await loadMonitor.waitForQuietHost(signal);
+				continue;
+			}
+			if (isInputPending()) {
+				const backoff =
+					INPUT_PENDING_BACKOFF_MS[
+						Math.min(inputPendingAttempt, INPUT_PENDING_BACKOFF_MS.length - 1)
+					] ?? 100;
+				inputPendingAttempt += 1;
+				await sleepMacrotask(backoff, signal);
+				continue;
+			}
+			inputPendingAttempt = 0;
+
 			let hasMore = false;
+			let didRunStep = false;
 			await schedule(
 				priority,
 				() => {
+					if (
+						disposed ||
+						signal.aborted ||
+						interaction.isUserInteracting ||
+						loadMonitor.isHostBusy() ||
+						!visibility.isVisible ||
+						isInputPending()
+					) {
+						hasMore = true;
+						return;
+					}
 					const sliceStart = performance.now();
 					hasMore = true;
 					while (
@@ -730,12 +814,15 @@ export function createExtensionScheduler(): ExtensionScheduler {
 						if (isInputPending()) {
 							break;
 						}
+						didRunStep = true;
 						hasMore = step();
 						if (isInputPending() || performance.now() - sliceStart >= budgetMs) {
 							break;
 						}
 					}
-					options.onSliceComplete?.();
+					if (didRunStep) {
+						options.onSliceComplete?.();
+					}
 				},
 				{ signal },
 			);
@@ -743,7 +830,9 @@ export function createExtensionScheduler(): ExtensionScheduler {
 			if (!hasMore || disposed || signal.aborted) {
 				return;
 			}
-			await yieldToBrowser(signal);
+			if (didRunStep) {
+				await yieldToBrowser(signal);
+			}
 		}
 	};
 

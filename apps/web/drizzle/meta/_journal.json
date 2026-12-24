@@ -57,6 +57,13 @@
       "when": 1797839022126,
       "tag": "0007_gigantic_baron_zemo",
       "breakpoints": true
+    },
+    {
+      "idx": 8,
+      "version": "7",
+      "when": 1798001109681,
+      "tag": "0008_small_tyger_tiger",
+      "breakpoints": true
     }
   ]
 }

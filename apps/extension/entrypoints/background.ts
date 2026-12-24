@@ -966,15 +966,25 @@ async function getActiveDiagnostic(forceFetch: boolean): Promise<PageDiagnostic>
 		return fallback;
 	}
 
+	let tabDiagnosticTimer: ReturnType<typeof setTimeout> | null = null;
 	try {
-		const response: unknown = await browser.tabs.sendMessage(tab.id, {
-			type: forceFetch ? "RUN_MANUAL_FETCH" : "READ_PAGE_DIAGNOSTIC",
-		});
+		const response: unknown = await Promise.race([
+			browser.tabs.sendMessage(tab.id, {
+				type: forceFetch ? "RUN_MANUAL_FETCH" : "READ_PAGE_DIAGNOSTIC",
+			}),
+			new Promise<null>((resolve) => {
+				tabDiagnosticTimer = setTimeout(() => resolve(null), 2_000);
+			}),
+		]);
 		if (isPageDiagnostic(response)) {
 			return reportFailedProduct(tab.id, response);
 		}
 	} catch {
 		// Pages without a matching content script are classified from the URL below.
+	} finally {
+		if (tabDiagnosticTimer !== null) {
+			clearTimeout(tabDiagnosticTimer);
+		}
 	}
 	return reportFailedProduct(tab.id, fallback);
 }
@@ -1517,8 +1527,18 @@ export default defineBackground(() => {
 		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	});
 
-	browser.runtime.onMessage.addListener(
-		async (message: DaamRuntimeMessage, sender) => {
+	browser.runtime.onMessage.addListener((message: DaamRuntimeMessage, sender) => {
+		if (
+			!message ||
+			typeof message !== "object" ||
+			typeof (message as { type?: unknown }).type !== "string"
+		) {
+			return false;
+		}
+		if (message.type === "CANCEL_PRODUCT_INTELLIGENCE") {
+			intelligenceRequests.get(message.requestId)?.abort();
+			return false;
+		}
 		if (import.meta.env.DEV && message.type === "DEV_SNAPSHOT_SEND") {
 			return forwardDevSnapshot("snapshot", message.payload);
 		}
@@ -1530,7 +1550,7 @@ export default defineBackground(() => {
 		}
 		if (message.type === "REFRESH_CONFIG_IF_STALE") {
 			void refreshConfigsIfStale();
-			return { ok: true };
+			return Promise.resolve({ ok: true });
 		}
 		if (message.type === "GET_MINI_VERDICTS") {
 			return getMiniVerdictsFromCacheOrApi(message);
@@ -1550,64 +1570,59 @@ export default defineBackground(() => {
 		if (message.type === "TRIGGER_MANUAL_FETCH") {
 			return getActiveDiagnostic(true);
 		}
-
-		if (message.type === "CANCEL_PRODUCT_INTELLIGENCE") {
-			intelligenceRequests.get(message.requestId)?.abort();
-			return;
-		}
-
 		if (message.type === "FETCH_PRODUCT_INTELLIGENCE") {
-			const endpoint =
-				`${API_URL}/api/v1/product/` +
-				`${encodeURIComponent(message.platform)}/` +
-				`${encodeURIComponent(message.productId)}`;
+			return (async () => {
+				const endpoint =
+					`${API_URL}/api/v1/product/` +
+					`${encodeURIComponent(message.platform)}/` +
+					`${encodeURIComponent(message.productId)}`;
 
-			const controller = new AbortController();
-			intelligenceRequests.set(message.requestId, controller);
-			try {
-				const response = await fetchWithTimeout(endpoint, { signal: controller.signal });
-				if (response.status === 404) {
+				const controller = new AbortController();
+				intelligenceRequests.set(message.requestId, controller);
+				try {
+					const response = await fetchWithTimeout(endpoint, {
+						signal: controller.signal,
+					});
+					if (response.status === 404) {
+						return null;
+					}
+					if (!response.ok) {
+						logger.dataFetchFailed();
+						return {
+							errorCode: "PRODUCT_FETCH_REJECTED",
+							reason: `Price history request failed with status ${response.status}.`,
+						};
+					}
+
+					const result: unknown = await response.json();
+					if (!isProductIntelligenceResponse(result)) {
+						logger.dataFetchFailed();
+						return {
+							errorCode: "PRODUCT_FETCH_INVALID",
+							reason: "The price history response was invalid.",
+						};
+					}
+
+					return result satisfies ProductIntelligenceResponse;
+				} catch {
+					if (!controller.signal.aborted) {
+						logger.dataFetchFailed();
+						return {
+							errorCode: "PRODUCT_FETCH_FAILED",
+							reason: "Could not reach the price history service within 12 seconds.",
+						};
+					}
 					return null;
+				} finally {
+					if (intelligenceRequests.get(message.requestId) === controller) {
+						intelligenceRequests.delete(message.requestId);
+					}
 				}
-				if (!response.ok) {
-					logger.dataFetchFailed();
-					return {
-						errorCode: "PRODUCT_FETCH_REJECTED",
-						reason: `Price history request failed with status ${response.status}.`,
-					};
-				}
-
-				const result: unknown = await response.json();
-				if (!isProductIntelligenceResponse(result)) {
-					logger.dataFetchFailed();
-					return {
-						errorCode: "PRODUCT_FETCH_INVALID",
-						reason: "The price history response was invalid.",
-					};
-				}
-
-				return result satisfies ProductIntelligenceResponse;
-			} catch {
-				if (!controller.signal.aborted) {
-					logger.dataFetchFailed();
-					return {
-						errorCode: "PRODUCT_FETCH_FAILED",
-						reason: "Could not reach the price history service within 12 seconds.",
-					};
-				}
-				return null;
-			} finally {
-				if (intelligenceRequests.get(message.requestId) === controller) {
-					intelligenceRequests.delete(message.requestId);
-				}
-			}
+			})();
 		}
-
-		if (message.type !== "INGEST") {
-			return;
+		if (message.type === "INGEST") {
+			return enqueueIngestion(message.payload);
 		}
-
-		return enqueueIngestion(message.payload);
-		},
-	);
+		return false;
+	});
 });

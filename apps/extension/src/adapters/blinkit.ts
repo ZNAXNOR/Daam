@@ -13,6 +13,7 @@ import { DEFAULT_PII_BLOCKLIST_SELECTORS } from "../utils/domPruner";
  */
 export class BlinkitStubAdapter implements PlatformAdapter {
 	readonly platform = "blinkit" as const;
+	readonly vertical = "quick_commerce" as const;
 
 	matchesUrl(_url: URL): boolean {
 		return false;

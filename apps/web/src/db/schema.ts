@@ -1,3 +1,4 @@
+import type { ProductAttributes } from "@daam/contracts";
 import {
 	boolean,
 	index,
@@ -12,6 +13,12 @@ import {
 } from "drizzle-orm/pg-core";
 
 export const sellerTypeEnum = pgEnum("seller_type", ["platform", "third_party", "unknown"]);
+export const marketplaceVerticalEnum = pgEnum("marketplace_vertical", [
+	"ecommerce",
+	"quick_commerce",
+	"pharma",
+	"lab_test",
+]);
 export const issueStatusEnum = pgEnum("issue_status", [
 	"DETECTED",
 	"SNAPSHOT_REQUESTED",
@@ -45,6 +52,8 @@ export const products = pgTable(
 		brand: text(),
 		categoryPath: text("category_path").array(),
 		imageUrl: text("image_url"),
+		vertical: marketplaceVerticalEnum("vertical").default("ecommerce").notNull(),
+		attributes: jsonb("attributes").$type<ProductAttributes | null>(),
 		lastSeenAt: timestamp("last_seen_at", { withTimezone: true, mode: "date" })
 			.notNull()
 			.defaultNow(),

@@ -7,14 +7,19 @@ import {
 import { BUNDLED_EXCLUSIONS, isExcludedUrl } from "../config/exclusionLoader";
 import bundledSelectors from "../config/selectors.json";
 import { isAmazonDiscoveryPage, isAmazonListingPage } from "../diagnostics";
-import { extractAmazonData } from "../extractors/amazon";
+import { extractAmazonData, inspectAmazonPage } from "../extractors/amazon";
 import {
 	extractAnchorFallbackCard,
 	extractCarouselCard,
 	extractSearchCard,
 	findAnchorFallbackCards,
 } from "../extractors/amazonCards";
-import type { CarouselSelectors, PageType, PlatformAdapter } from "../harvesting/platformAdapter";
+import type {
+	CarouselSelectors,
+	PageType,
+	PdpInspectionResult,
+	PlatformAdapter,
+} from "../harvesting/platformAdapter";
 import { DEFAULT_PII_BLOCKLIST_SELECTORS } from "../utils/domPruner";
 
 export type AmazonInSelectors = typeof bundledSelectors.amazon_in;
@@ -29,9 +34,17 @@ const LISTING_SNAPSHOT_SCOPE_SELECTORS = [
 ];
 
 const PDP_SNAPSHOT_SCOPE_SELECTORS = ["#dp-container", "#centerCol", "#rightCol"];
+const PDP_CHIP_ANCHOR_SELECTORS = [
+	"#corePriceDisplay_desktop_feature_div",
+	"#corePrice_feature_div",
+	"#apex_desktop",
+	"#title",
+];
+const PDP_WATCH_ROOT_SELECTORS = ["#dp-container", "input#ASIN"];
 
 export class AmazonInAdapter implements PlatformAdapter {
 	readonly platform = "amazon_in" as const;
+	readonly vertical = "ecommerce" as const;
 	private readonly compiledCardSelector: string;
 
 	constructor(private readonly selectors: AmazonInSelectors = bundledSelectors.amazon_in) {
@@ -136,6 +149,10 @@ export class AmazonInAdapter implements PlatformAdapter {
 		return extractAmazonData(this.selectors, doc);
 	}
 
+	inspectPdp(doc: Document): Promise<PdpInspectionResult> {
+		return inspectAmazonPage(this.selectors, doc);
+	}
+
 	extractSearchCard(el: Element): ProductIngestItem | null {
 		return extractSearchCard(el, this.selectors.search);
 	}
@@ -160,5 +177,13 @@ export class AmazonInAdapter implements PlatformAdapter {
 
 	getPiiExcludeSelectors(): string[] {
 		return [...DEFAULT_PII_BLOCKLIST_SELECTORS];
+	}
+
+	getPdpChipAnchorSelectors(): string[] {
+		return [...PDP_CHIP_ANCHOR_SELECTORS];
+	}
+
+	getPdpWatchRootSelectors(): string[] {
+		return [...PDP_WATCH_ROOT_SELECTORS];
 	}
 }

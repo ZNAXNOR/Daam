@@ -1,4 +1,5 @@
 import {
+	getVerticalForPlatform,
 	type IngestionResponse,
 	ProductPayloadSchema,
 	validateProductPayload,
@@ -66,6 +67,7 @@ export async function POST(request: Request): Promise<Response> {
 	}
 
 	const payload = parsed.data;
+	const vertical = getVerticalForPlatform(payload.platform);
 	try {
 		const platformId = await upsertPlatform(payload.platform);
 		return await withProductIngestionLocks(
@@ -79,6 +81,8 @@ export async function POST(request: Request): Promise<Response> {
 						brand: payload.brand,
 						categoryPath: payload.categoryPath,
 						imageUrl: payload.imageUrl,
+						vertical,
+						attributes: payload.attributes,
 					},
 				);
 				const locationKey = payload.locationKey ?? null;
@@ -113,16 +117,20 @@ export async function POST(request: Request): Promise<Response> {
 					payload.sellerName === undefined
 						? (latest?.sellerName ?? null)
 						: payload.sellerName;
-				const decision = getPriceHistorySnapshotDecision(latest, {
-					dealPrice: payload.dealPrice,
-					mrp,
-					listPrice,
-					couponDiscount,
-					inStock: payload.inStock,
-					sellerId,
-					sellerName,
-					fulfillmentType,
-				});
+				const decision = getPriceHistorySnapshotDecision(
+					latest,
+					{
+						dealPrice: payload.dealPrice,
+						mrp,
+						listPrice,
+						couponDiscount,
+						inStock: payload.inStock,
+						sellerId,
+						sellerName,
+						fulfillmentType,
+					},
+					vertical,
+				);
 				if (decision === "skip") {
 					return response(payload.productId, "SKIPPED_DEDUPLICATED");
 				}

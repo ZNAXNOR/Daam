@@ -1,10 +1,12 @@
 import { and, asc, desc, eq, gt, gte, inArray, isNull, sql } from "drizzle-orm";
 import type {
 	FulfillmentType,
+	MarketplaceVertical,
+	MiniVerdict,
+	ProductAttributes,
 	ProductIntelligenceHistoryPoint,
 	ProductIntelligenceResponse,
 	ProductSignals,
-	MiniVerdict,
 	ProductVerdict,
 } from "@daam/contracts";
 import { db } from "./index";
@@ -78,7 +80,10 @@ export async function upsertProduct(
 	platformId: number,
 	productId: string,
 	title: string,
-	metadata: Pick<ProductSignals, "brand" | "categoryPath" | "imageUrl"> = {},
+	metadata: Pick<ProductSignals, "brand" | "categoryPath" | "imageUrl"> & {
+		vertical?: MarketplaceVertical;
+		attributes?: ProductAttributes | null;
+	} = {},
 ): Promise<number> {
 	const [product] = await db
 		.insert(products)
@@ -89,6 +94,8 @@ export async function upsertProduct(
 			brand: metadata.brand ?? null,
 			categoryPath: metadata.categoryPath ?? null,
 			imageUrl: metadata.imageUrl ?? null,
+			vertical: metadata.vertical ?? "ecommerce",
+			attributes: metadata.attributes ?? null,
 			lastSeenAt: new Date(),
 		})
 		.onConflictDoUpdate({
@@ -98,6 +105,12 @@ export async function upsertProduct(
 				brand: metadata.brand ?? sql`${products.brand}`,
 				categoryPath: metadata.categoryPath ?? sql`${products.categoryPath}`,
 				imageUrl: metadata.imageUrl ?? sql`${products.imageUrl}`,
+				...(metadata.vertical ? { vertical: metadata.vertical } : {}),
+				...(metadata.attributes
+					? {
+							attributes: sql`CASE WHEN ${products.attributes} IS NULL THEN ${JSON.stringify(metadata.attributes)}::jsonb ELSE ${products.attributes} || ${JSON.stringify(metadata.attributes)}::jsonb END`,
+						}
+					: {}),
 				lastSeenAt: new Date(),
 			},
 		})
@@ -201,11 +214,17 @@ type PriceHistorySnapshotInput = {
 type PriceHistorySnapshotDecision = "insert" | "skip" | "anomaly";
 type LatestPriceHistory = NonNullable<Awaited<ReturnType<typeof findLatestPriceHistory>>>;
 
-const MAX_ACCEPTED_PRICE_DROP = 0.15;
+const MAX_ACCEPTED_PRICE_DROP_BY_VERTICAL: Record<MarketplaceVertical, number> = {
+	ecommerce: 0.15,
+	quick_commerce: 0.4,
+	pharma: 0.35,
+	lab_test: 0.65,
+};
 
 export function getPriceHistorySnapshotDecision(
 	latest: LatestPriceHistory | null | undefined,
 	incoming: PriceHistorySnapshotInput,
+	vertical: MarketplaceVertical = "ecommerce",
 ): PriceHistorySnapshotDecision {
 	if (!latest) {
 		return "insert";
@@ -227,7 +246,7 @@ export function getPriceHistorySnapshotDecision(
 	}
 
 	const priceDrop = (latest.dealPrice - incoming.dealPrice) / latest.dealPrice;
-	return priceDrop > MAX_ACCEPTED_PRICE_DROP ? "anomaly" : "insert";
+	return priceDrop > MAX_ACCEPTED_PRICE_DROP_BY_VERTICAL[vertical] ? "anomaly" : "insert";
 }
 
 export async function updateLatestPriceHistory(

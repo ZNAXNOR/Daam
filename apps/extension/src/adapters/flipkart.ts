@@ -13,6 +13,7 @@ import { DEFAULT_PII_BLOCKLIST_SELECTORS } from "../utils/domPruner";
  */
 export class FlipkartStubAdapter implements PlatformAdapter {
 	readonly platform = "flipkart" as const;
+	readonly vertical = "ecommerce" as const;
 
 	matchesUrl(_url: URL): boolean {
 		return false;

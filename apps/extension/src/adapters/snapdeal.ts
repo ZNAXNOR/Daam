@@ -13,6 +13,7 @@ import { DEFAULT_PII_BLOCKLIST_SELECTORS } from "../utils/domPruner";
  */
 export class SnapdealStubAdapter implements PlatformAdapter {
 	readonly platform = "snapdeal" as const;
+	readonly vertical = "ecommerce" as const;
 
 	matchesUrl(_url: URL): boolean {
 		return false;

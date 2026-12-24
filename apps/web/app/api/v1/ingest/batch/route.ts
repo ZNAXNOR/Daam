@@ -2,6 +2,7 @@ import {
 	BATCH_ID_HEADER,
 	BatchTelemetrySchema,
 	BatchIngestRequestSchema,
+	getVerticalForPlatform,
 	INSTALL_ID_HEADER,
 	InstallIdSchema,
 	ProductIngestItemSchema,
@@ -107,6 +108,7 @@ export async function POST(request: Request): Promise<Response> {
 	}
 
 	const platform = parsedPlatform.data;
+	const vertical = getVerticalForPlatform(platform);
 	let telemetry: ReturnType<typeof BatchTelemetrySchema.parse> | undefined;
 	if (body.telemetry !== undefined) {
 		const parsedTelemetry = BatchTelemetrySchema.safeParse(body.telemetry);
@@ -250,6 +252,8 @@ export async function POST(request: Request): Promise<Response> {
 							productId: item.productId,
 							title: item.title,
 							imageUrl: item.imageUrl ?? null,
+							vertical,
+							attributes: item.attributes ?? null,
 							lastSeenAt: observedAt,
 						})),
 					)
@@ -258,6 +262,8 @@ export async function POST(request: Request): Promise<Response> {
 						set: {
 							title: sql`excluded.title`,
 							imageUrl: sql`coalesce(excluded.image_url, ${products.imageUrl})`,
+							vertical: sql`excluded.vertical`,
+							attributes: sql`CASE WHEN excluded.attributes IS NULL THEN ${products.attributes} WHEN ${products.attributes} IS NULL THEN excluded.attributes ELSE ${products.attributes} || excluded.attributes END`,
 							lastSeenAt: observedAt,
 						},
 					})
@@ -327,16 +333,20 @@ export async function POST(request: Request): Promise<Response> {
 					const sellerName = item.sellerName?.trim()
 						? sellerLabel(suppliedSellerKey ?? "unknown", sellerNames)
 						: (latest?.sellerName ?? null);
-					const decision = getPriceHistorySnapshotDecision(latest, {
-						dealPrice: item.dealPrice,
-						mrp,
-						listPrice,
-						couponDiscount,
-						inStock: item.inStock,
-						sellerId: resolvedSellerId,
-						sellerName,
-						fulfillmentType: latest?.fulfillmentType ?? null,
-					});
+					const decision = getPriceHistorySnapshotDecision(
+						latest,
+						{
+							dealPrice: item.dealPrice,
+							mrp,
+							listPrice,
+							couponDiscount,
+							inStock: item.inStock,
+							sellerId: resolvedSellerId,
+							sellerName,
+							fulfillmentType: latest?.fulfillmentType ?? null,
+						},
+						vertical,
+					);
 					if (decision !== "insert") {
 						skippedCount += 1;
 						continue;

@@ -202,4 +202,42 @@ describe("cooperative background scheduler", () => {
 		expect(order).toEqual(["P0", "P1"]);
 		scheduler.dispose();
 	});
+
+	it("backs off onto macrotask timers when isInputPending repeatedly returns true", async () => {
+		const yieldSpy = vi.fn(() => Promise.resolve());
+		vi.stubGlobal("scheduler", { yield: yieldSpy });
+		let pending = true;
+		const isInputPendingMock = vi.fn(() => pending);
+		Object.defineProperty(navigator, "scheduling", {
+			configurable: true,
+			value: { isInputPending: isInputPendingMock },
+		});
+
+		const extScheduler = createExtensionScheduler();
+		let ran = false;
+		const p1Promise = extScheduler.schedule("P1", () => {
+			ran = true;
+		});
+
+		// Advance less than 32ms: should not have run or spun through many checks
+		await vi.advanceTimersByTimeAsync(20);
+		expect(ran).toBe(false);
+		expect(yieldSpy).not.toHaveBeenCalled();
+
+		// Advance across 32ms + 64ms + 100ms macrotask backoff checks while input is still pending
+		await vi.advanceTimersByTimeAsync(200);
+		expect(ran).toBe(false);
+		expect(isInputPendingMock.mock.calls.length).toBeLessThanOrEqual(5);
+		expect(yieldSpy).not.toHaveBeenCalled();
+
+		// Clear pending input -> task runs on next macrotask wakeup
+		pending = false;
+		await vi.runAllTimersAsync();
+		await p1Promise;
+
+		expect(ran).toBe(true);
+		extScheduler.dispose();
+		delete (navigator as { scheduling?: unknown }).scheduling;
+		vi.unstubAllGlobals();
+	});
 });

@@ -3,20 +3,95 @@ import {
 	BatchIngestRequestSchema,
 	BatchVerdictsQuerySchema,
 	BatchVerdictsResponseSchema,
+	ProductAttributesSchema,
 	ProductPayloadSchema,
 	StorePlatformSchema,
+	getVerticalForPlatform,
 	normalizeRoutePattern,
 } from "../src/index";
 
 describe("StorePlatformSchema", () => {
 	it("accepts supported platforms including upcoming marketplaces", () => {
-		for (const platform of ["amazon_in", "flipkart", "snapdeal", "blinkit"]) {
+		for (const platform of [
+			"amazon_in",
+			"flipkart",
+			"flipkart_minutes",
+			"snapdeal",
+			"blinkit",
+			"zepto",
+			"instamart",
+			"bigbasket",
+			"bbnow",
+			"tata_1mg",
+			"tata_1mg_labs",
+			"pharmeasy",
+			"pharmeasy_labs",
+			"truemeds",
+			"netmeds",
+			"orange_health",
+		]) {
 			expect(StorePlatformSchema.safeParse(platform).success).toBe(true);
 		}
 	});
 
 	it("rejects unknown platforms", () => {
 		expect(StorePlatformSchema.safeParse("unknown_store").success).toBe(false);
+	});
+});
+
+describe("getVerticalForPlatform", () => {
+	it("maps every platform to its expected vertical", () => {
+		expect(getVerticalForPlatform("amazon_in")).toBe("ecommerce");
+		expect(getVerticalForPlatform("flipkart")).toBe("ecommerce");
+		expect(getVerticalForPlatform("zepto")).toBe("quick_commerce");
+		expect(getVerticalForPlatform("blinkit")).toBe("quick_commerce");
+		expect(getVerticalForPlatform("flipkart_minutes")).toBe("quick_commerce");
+		expect(getVerticalForPlatform("tata_1mg")).toBe("pharma");
+		expect(getVerticalForPlatform("pharmeasy")).toBe("pharma");
+		expect(getVerticalForPlatform("tata_1mg_labs")).toBe("lab_test");
+		expect(getVerticalForPlatform("orange_health")).toBe("lab_test");
+	});
+});
+
+describe("ProductAttributesSchema", () => {
+	it("accepts valid bounded vertical attributes", () => {
+		expect(
+			ProductAttributesSchema.safeParse({
+				packSize: "500 g",
+				unitQty: 500,
+				unit: "g",
+				saltComposition: "Paracetamol (650mg)",
+				parameterCount: 72,
+				reportHours: 12,
+				labPartner: "Thyrocare",
+				subStore: "minutes",
+			}).success,
+		).toBe(true);
+	});
+
+	it("rejects unknown keys via .strict() and invalid bounds/units", () => {
+		expect(
+			ProductAttributesSchema.safeParse({
+				packSize: "500 g",
+				unknownKey: "nope",
+			}).success,
+		).toBe(false);
+		expect(
+			ProductAttributesSchema.safeParse({
+				packSize: "x".repeat(65),
+			}).success,
+		).toBe(false);
+		expect(
+			ProductAttributesSchema.safeParse({
+				unitQty: 100_001,
+				unit: "g",
+			}).success,
+		).toBe(false);
+		expect(
+			ProductAttributesSchema.safeParse({
+				unit: "tons",
+			}).success,
+		).toBe(false);
 	});
 });
 
