@@ -89,6 +89,11 @@ interface TriggerManualFetchMessage {
 	type: "TRIGGER_MANUAL_FETCH";
 }
 
+interface ReportTabDiagnosticMessage {
+	type: "REPORT_TAB_DIAGNOSTIC";
+	diagnostic: PageDiagnostic;
+}
+
 interface DevSnapshotSendMessage {
 	type: "DEV_SNAPSHOT_SEND";
 	payload: SnapshotRequest;
@@ -115,6 +120,7 @@ type DaamRuntimeMessage =
 	| CancelProductIntelligenceMessage
 	| InspectActiveTabMessage
 	| TriggerManualFetchMessage
+	| ReportTabDiagnosticMessage
 	| DevSnapshotSendMessage
 	| DevSnapshotResolveMessage
 	| SelfHealSnapshotSendMessage;
@@ -128,6 +134,10 @@ const CONFIG_REFRESH_ALARM = "daam-config-refresh";
 const MINI_VERDICT_CACHE_TTL_MS = 5 * 60 * 1000;
 const MAX_MINI_VERDICT_CACHE_SIZE = 2_000;
 const MAX_DHASH_CACHE_SIZE = 500;
+const MAX_TAB_DIAGNOSTIC_CACHE_SIZE = 200;
+const GLOBAL_STATS_CACHE_TTL_MS = 5 * 60 * 1000;
+const GLOBAL_STATS_TIMEOUT_MS = 4_000;
+const CONFIG_MEMORY_TTL_MS = 60 * 1000;
 const CONFIG_FETCH_TIMEOUT_MS = 5_000;
 const PENDING_QUEUE_KEY = "daam_pending_queue";
 const PENDING_BATCH_QUEUE_KEY = "daam_pending_batches";
@@ -218,6 +228,8 @@ async function apiHeaders(headers?: HeadersInit): Promise<Headers> {
 	return result;
 }
 
+const inFlightDevSnapshots = new Map<string, Promise<boolean>>();
+
 async function forwardDevSnapshot(
 	path: "snapshot" | "resolve",
 	payload: SnapshotRequest | { issueId: string; sessionId: string },
@@ -227,35 +239,48 @@ async function forwardDevSnapshot(
 	if (!baseUrl || !token) {
 		return false;
 	}
+	const issueId = "meta" in payload ? payload.meta.issueId : payload.issueId;
+	const inFlightKey = `${path}:${issueId}`;
+	const existing = inFlightDevSnapshots.get(inFlightKey);
+	if (existing) {
+		return existing;
+	}
 
-	try {
-		const body = JSON.stringify(payload);
-		if (new TextEncoder().encode(body).byteLength > 2 * 1024 * 1024) {
+	const request = (async () => {
+		try {
+			const body = JSON.stringify(payload);
+			if (new TextEncoder().encode(body).byteLength > 2 * 1024 * 1024) {
+				return false;
+			}
+			const response = await fetchWithTimeout(
+				`${baseUrl}/__daam_dev/${path}`,
+				{
+					method: "POST",
+					headers: {
+						"Content-Type": "application/json",
+						"X-Daam-Dev-Token": token,
+					},
+					body,
+				},
+				DEV_SNAPSHOT_TIMEOUT_MS,
+			);
+			if (!response.ok) {
+				throw new Error(`Dev snapshot middleware returned HTTP ${response.status}.`);
+			}
+			return true;
+		} catch {
+			if (!devSnapshotUnavailableLogged) {
+				devSnapshotUnavailableLogged = true;
+				console.debug("[Daam snapshot] Local Vite middleware is unavailable.");
+			}
 			return false;
 		}
-		const response = await fetchWithTimeout(
-			`${baseUrl}/__daam_dev/${path}`,
-			{
-				method: "POST",
-				headers: {
-					"Content-Type": "application/json",
-					"X-Daam-Dev-Token": token,
-				},
-				body,
-			},
-			DEV_SNAPSHOT_TIMEOUT_MS,
-		);
-		if (!response.ok) {
-			throw new Error(`Dev snapshot middleware returned HTTP ${response.status}.`);
-		}
-		return true;
-	} catch {
-		if (!devSnapshotUnavailableLogged) {
-			devSnapshotUnavailableLogged = true;
-			console.debug("[Daam snapshot] Local Vite middleware is unavailable.");
-		}
-		return false;
-	}
+	})().finally(() => {
+		inFlightDevSnapshots.delete(inFlightKey);
+	});
+
+	inFlightDevSnapshots.set(inFlightKey, request);
+	return request;
 }
 
 async function requestScopedSnapshot(
@@ -370,17 +395,42 @@ function incrementUserContributions(increment: number): Promise<void> {
 	return update;
 }
 
+let cachedGlobalStats: { value: StatsResponse; expiresAt: number } | null = null;
+let inFlightGlobalStats: Promise<StatsResponse | null> | null = null;
+
 async function fetchGlobalStats(): Promise<StatsResponse | null> {
-	try {
-		const response = await fetchWithTimeout(`${API_URL}/api/v1/stats`);
-		if (!response.ok) {
+	if (cachedGlobalStats && cachedGlobalStats.expiresAt > Date.now()) {
+		return cachedGlobalStats.value;
+	}
+	if (inFlightGlobalStats) {
+		return inFlightGlobalStats;
+	}
+	inFlightGlobalStats = (async () => {
+		try {
+			const response = await fetchWithTimeout(
+				`${API_URL}/api/v1/stats`,
+				undefined,
+				GLOBAL_STATS_TIMEOUT_MS,
+			);
+			if (!response.ok) {
+				return null;
+			}
+			const result: unknown = await response.json();
+			if (!isStatsResponse(result)) {
+				return null;
+			}
+			cachedGlobalStats = {
+				value: result,
+				expiresAt: Date.now() + GLOBAL_STATS_CACHE_TTL_MS,
+			};
+			return result;
+		} catch {
 			return null;
 		}
-		const result: unknown = await response.json();
-		return isStatsResponse(result) ? result : null;
-	} catch {
-		return null;
-	}
+	})().finally(() => {
+		inFlightGlobalStats = null;
+	});
+	return inFlightGlobalStats;
 }
 
 async function fetchWithTimeout(
@@ -923,6 +973,66 @@ async function reportFailedProduct(
 	}
 }
 
+let cachedExclusionsMemory: {
+	value: Awaited<ReturnType<typeof loadExclusions>>;
+	expiresAt: number;
+} | null = null;
+let cachedSelectorsMemory: {
+	value: Awaited<ReturnType<typeof loadSelectors>>;
+	expiresAt: number;
+} | null = null;
+
+function invalidateConfigMemoryCache(): void {
+	cachedExclusionsMemory = null;
+	cachedSelectorsMemory = null;
+}
+
+async function getCachedExclusions(): Promise<Awaited<ReturnType<typeof loadExclusions>>> {
+	const now = Date.now();
+	if (cachedExclusionsMemory && cachedExclusionsMemory.expiresAt > now) {
+		return cachedExclusionsMemory.value;
+	}
+	const value = await loadExclusions();
+	cachedExclusionsMemory = { value, expiresAt: Date.now() + CONFIG_MEMORY_TTL_MS };
+	return value;
+}
+
+async function getCachedSelectors(): Promise<Awaited<ReturnType<typeof loadSelectors>>> {
+	const now = Date.now();
+	if (cachedSelectorsMemory && cachedSelectorsMemory.expiresAt > now) {
+		return cachedSelectorsMemory.value;
+	}
+	const value = await loadSelectors();
+	cachedSelectorsMemory = { value, expiresAt: Date.now() + CONFIG_MEMORY_TTL_MS };
+	return value;
+}
+
+const tabDiagnosticCache = new Map<
+	number,
+	{ url: string; diagnostic: PageDiagnostic; updatedAt: number }
+>();
+
+function cacheTabDiagnostic(
+	tabId: number | undefined,
+	diagnostic: PageDiagnostic,
+): void {
+	if (typeof tabId !== "number" || !diagnostic.url) {
+		return;
+	}
+	tabDiagnosticCache.delete(tabId);
+	if (tabDiagnosticCache.size >= MAX_TAB_DIAGNOSTIC_CACHE_SIZE) {
+		const oldestKey = tabDiagnosticCache.keys().next().value;
+		if (typeof oldestKey === "number") {
+			tabDiagnosticCache.delete(oldestKey);
+		}
+	}
+	tabDiagnosticCache.set(tabId, {
+		url: diagnostic.url,
+		diagnostic,
+		updatedAt: Date.now(),
+	});
+}
+
 async function getActiveDiagnostic(forceFetch: boolean): Promise<PageDiagnostic> {
 	const [tab] = await browser.tabs.query({ active: true, lastFocusedWindow: true });
 	if (!tab?.url || tab.id === undefined) {
@@ -950,7 +1060,7 @@ async function getActiveDiagnostic(forceFetch: boolean): Promise<PageDiagnostic>
 			domHints: [],
 		};
 	}
-	const exclusions = await loadExclusions();
+	const exclusions = await getCachedExclusions();
 	if (isExcludedUrl(tab.url, exclusions) && !isAmazonListingPage(parsedUrl)) {
 		return {
 			state: "excluded",
@@ -959,10 +1069,18 @@ async function getActiveDiagnostic(forceFetch: boolean): Promise<PageDiagnostic>
 			domHints: [],
 		};
 	}
-	const selectorGroups = await loadSelectors();
+	const selectorGroups = await getCachedSelectors();
 	const platform = platformForUrl(parsedUrl, selectorGroups);
 	const fallback = classifyUrl(tab.url, platform ?? undefined);
 	if (!platform) {
+		return fallback;
+	}
+
+	if (!forceFetch) {
+		const cached = tabDiagnosticCache.get(tab.id);
+		if (cached && cached.url === tab.url) {
+			return cached.diagnostic;
+		}
 		return fallback;
 	}
 
@@ -970,13 +1088,14 @@ async function getActiveDiagnostic(forceFetch: boolean): Promise<PageDiagnostic>
 	try {
 		const response: unknown = await Promise.race([
 			browser.tabs.sendMessage(tab.id, {
-				type: forceFetch ? "RUN_MANUAL_FETCH" : "READ_PAGE_DIAGNOSTIC",
+				type: "RUN_MANUAL_FETCH",
 			}),
 			new Promise<null>((resolve) => {
 				tabDiagnosticTimer = setTimeout(() => resolve(null), 2_000);
 			}),
 		]);
 		if (isPageDiagnostic(response)) {
+			cacheTabDiagnostic(tab.id, response);
 			return reportFailedProduct(tab.id, response);
 		}
 	} catch {
@@ -1413,7 +1532,9 @@ async function refreshConfigsIfStale(): Promise<void> {
 				isCachedExclusions(cached) ? { ...cached, fetchedAt } : cached,
 		}),
 	])
-		.then(() => undefined)
+		.then(() => {
+			invalidateConfigMemoryCache();
+		})
 		.finally(() => {
 			configRefreshInFlight = null;
 		});
@@ -1506,6 +1627,91 @@ async function getMiniVerdictsFromCacheOrApi(
 	return { verdicts };
 }
 
+async function handleRuntimeMessage(
+	message: DaamRuntimeMessage,
+	sender: { tab?: { id?: number } },
+): Promise<unknown> {
+	if (import.meta.env.DEV && message.type === "DEV_SNAPSHOT_SEND") {
+		return forwardDevSnapshot("snapshot", message.payload);
+	}
+	if (import.meta.env.DEV && message.type === "DEV_SNAPSHOT_RESOLVE") {
+		return forwardDevSnapshot("resolve", {
+			issueId: message.issueId,
+			sessionId: message.sessionId,
+		});
+	}
+	if (message.type === "GET_MINI_VERDICTS") {
+		return getMiniVerdictsFromCacheOrApi(message);
+	}
+	if (message.type === "INGEST_BATCH") {
+		return sendBatchIngestion(message, 0, sender.tab?.id);
+	}
+	if (message.type === "SELF_HEAL_SNAPSHOT") {
+		return sendSelfHealSnapshot(message.payload);
+	}
+	if (message.type === "FETCH_GLOBAL_STATS") {
+		return fetchGlobalStats();
+	}
+	if (message.type === "INSPECT_ACTIVE_TAB") {
+		return getActiveDiagnostic(false);
+	}
+	if (message.type === "TRIGGER_MANUAL_FETCH") {
+		return getActiveDiagnostic(true);
+	}
+	if (message.type === "FETCH_PRODUCT_INTELLIGENCE") {
+		const endpoint =
+			`${API_URL}/api/v1/product/` +
+			`${encodeURIComponent(message.platform)}/` +
+			`${encodeURIComponent(message.productId)}`;
+
+		const controller = new AbortController();
+		intelligenceRequests.set(message.requestId, controller);
+		try {
+			const response = await fetchWithTimeout(endpoint, {
+				signal: controller.signal,
+			});
+			if (response.status === 404) {
+				return null;
+			}
+			if (!response.ok) {
+				logger.dataFetchFailed();
+				return {
+					errorCode: "PRODUCT_FETCH_REJECTED",
+					reason: `Price history request failed with status ${response.status}.`,
+				};
+			}
+
+			const result: unknown = await response.json();
+			if (!isProductIntelligenceResponse(result)) {
+				logger.dataFetchFailed();
+				return {
+					errorCode: "PRODUCT_FETCH_INVALID",
+					reason: "The price history response was invalid.",
+				};
+			}
+
+			return result satisfies ProductIntelligenceResponse;
+		} catch {
+			if (!controller.signal.aborted) {
+				logger.dataFetchFailed();
+				return {
+					errorCode: "PRODUCT_FETCH_FAILED",
+					reason: "Could not reach the price history service within 12 seconds.",
+				};
+			}
+			return null;
+		} finally {
+			if (intelligenceRequests.get(message.requestId) === controller) {
+				intelligenceRequests.delete(message.requestId);
+			}
+		}
+	}
+	if (message.type === "INGEST") {
+		return enqueueIngestion(message.payload);
+	}
+	return undefined;
+}
+
 export default defineBackground(() => {
 	browser.alarms.onAlarm.addListener((alarm) => {
 		if (alarm.name === RETRY_ALARM) {
@@ -1513,6 +1719,17 @@ export default defineBackground(() => {
 			void flushPendingBatchQueue();
 		} else if (alarm.name === CONFIG_REFRESH_ALARM) {
 			void refreshConfigsIfStale();
+		}
+	});
+	browser.tabs.onRemoved.addListener((tabId) => {
+		tabDiagnosticCache.delete(tabId);
+	});
+	browser.tabs.onUpdated.addListener((tabId, changeInfo) => {
+		if (typeof changeInfo.url === "string") {
+			const cached = tabDiagnosticCache.get(tabId);
+			if (cached && cached.url !== changeInfo.url) {
+				tabDiagnosticCache.delete(tabId);
+			}
 		}
 	});
 	browser.runtime.onStartup.addListener(() => {
@@ -1527,102 +1744,71 @@ export default defineBackground(() => {
 		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	});
 
-	browser.runtime.onMessage.addListener((message: DaamRuntimeMessage, sender) => {
+	// Use the classic synchronous MV3 sendResponse + return true pattern so every
+	// Chromium version keeps the message port open cleanly without async-listener quirks.
+	browser.runtime.onMessage.addListener((rawMessage: unknown, sender, sendResponse) => {
 		if (
-			!message ||
-			typeof message !== "object" ||
-			typeof (message as { type?: unknown }).type !== "string"
+			typeof rawMessage !== "object" ||
+			rawMessage === null ||
+			!("type" in rawMessage) ||
+			typeof (rawMessage as { type?: unknown }).type !== "string"
 		) {
 			return false;
 		}
+		const message = rawMessage as DaamRuntimeMessage;
 		if (message.type === "CANCEL_PRODUCT_INTELLIGENCE") {
 			intelligenceRequests.get(message.requestId)?.abort();
 			return false;
 		}
-		if (import.meta.env.DEV && message.type === "DEV_SNAPSHOT_SEND") {
-			return forwardDevSnapshot("snapshot", message.payload);
-		}
-		if (import.meta.env.DEV && message.type === "DEV_SNAPSHOT_RESOLVE") {
-			return forwardDevSnapshot("resolve", {
-				issueId: message.issueId,
-				sessionId: message.sessionId,
-			});
+		if (message.type === "REPORT_TAB_DIAGNOSTIC") {
+			if (isPageDiagnostic(message.diagnostic)) {
+				cacheTabDiagnostic(sender.tab?.id, message.diagnostic);
+			}
+			return false;
 		}
 		if (message.type === "REFRESH_CONFIG_IF_STALE") {
 			void refreshConfigsIfStale();
-			return Promise.resolve({ ok: true });
+			try {
+				sendResponse({ ok: true });
+			} catch {
+				// Sender tab or popup may already be closed.
+			}
+			return false;
 		}
-		if (message.type === "GET_MINI_VERDICTS") {
-			return getMiniVerdictsFromCacheOrApi(message);
+		const isAsyncMessage =
+			(import.meta.env.DEV &&
+				(message.type === "DEV_SNAPSHOT_SEND" ||
+					message.type === "DEV_SNAPSHOT_RESOLVE")) ||
+			message.type === "GET_MINI_VERDICTS" ||
+			message.type === "INGEST_BATCH" ||
+			message.type === "SELF_HEAL_SNAPSHOT" ||
+			message.type === "FETCH_GLOBAL_STATS" ||
+			message.type === "INSPECT_ACTIVE_TAB" ||
+			message.type === "TRIGGER_MANUAL_FETCH" ||
+			message.type === "FETCH_PRODUCT_INTELLIGENCE" ||
+			message.type === "INGEST";
+		if (!isAsyncMessage) {
+			return false;
 		}
-		if (message.type === "INGEST_BATCH") {
-			return sendBatchIngestion(message, 0, sender.tab?.id);
-		}
-		if (message.type === "SELF_HEAL_SNAPSHOT") {
-			return sendSelfHealSnapshot(message.payload);
-		}
-		if (message.type === "FETCH_GLOBAL_STATS") {
-			return fetchGlobalStats();
-		}
-		if (message.type === "INSPECT_ACTIVE_TAB") {
-			return getActiveDiagnostic(false);
-		}
-		if (message.type === "TRIGGER_MANUAL_FETCH") {
-			return getActiveDiagnostic(true);
-		}
-		if (message.type === "FETCH_PRODUCT_INTELLIGENCE") {
-			return (async () => {
-				const endpoint =
-					`${API_URL}/api/v1/product/` +
-					`${encodeURIComponent(message.platform)}/` +
-					`${encodeURIComponent(message.productId)}`;
-
-				const controller = new AbortController();
-				intelligenceRequests.set(message.requestId, controller);
+		void handleRuntimeMessage(message, sender).then(
+			(result) => {
 				try {
-					const response = await fetchWithTimeout(endpoint, {
-						signal: controller.signal,
-					});
-					if (response.status === 404) {
-						return null;
-					}
-					if (!response.ok) {
-						logger.dataFetchFailed();
-						return {
-							errorCode: "PRODUCT_FETCH_REJECTED",
-							reason: `Price history request failed with status ${response.status}.`,
-						};
-					}
-
-					const result: unknown = await response.json();
-					if (!isProductIntelligenceResponse(result)) {
-						logger.dataFetchFailed();
-						return {
-							errorCode: "PRODUCT_FETCH_INVALID",
-							reason: "The price history response was invalid.",
-						};
-					}
-
-					return result satisfies ProductIntelligenceResponse;
+					sendResponse(result);
 				} catch {
-					if (!controller.signal.aborted) {
-						logger.dataFetchFailed();
-						return {
-							errorCode: "PRODUCT_FETCH_FAILED",
-							reason: "Could not reach the price history service within 12 seconds.",
-						};
-					}
-					return null;
-				} finally {
-					if (intelligenceRequests.get(message.requestId) === controller) {
-						intelligenceRequests.delete(message.requestId);
-					}
+					// Sender tab or popup may already be closed.
 				}
-			})();
-		}
-		if (message.type === "INGEST") {
-			return enqueueIngestion(message.payload);
-		}
-		return false;
+			},
+			(error: unknown) => {
+				if (import.meta.env.DEV) {
+					console.warn("[Daam] Runtime message handler error:", error);
+				}
+				try {
+					sendResponse(undefined);
+				} catch {
+					// Sender tab or popup may already be closed.
+				}
+			},
+		);
+		return true;
 	});
 });

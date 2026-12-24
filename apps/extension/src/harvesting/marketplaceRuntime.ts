@@ -494,7 +494,17 @@ export async function startMarketplaceRuntime(
 			let diagnostic = makeListingDiagnostic();
 			let lastListingUrl = location.href;
 			let listingRescanTimer: ReturnType<typeof setTimeout> | null = null;
-			let domCheckTimer: ReturnType<typeof setTimeout> | null = null;
+
+			const reportListingDiagnostic = (nextDiagnostic: PageDiagnostic): void => {
+				void browser.runtime
+					.sendMessage({
+						type: "REPORT_TAB_DIAGNOSTIC",
+						diagnostic: nextDiagnostic,
+					})
+					.catch(() => undefined);
+			};
+
+			reportListingDiagnostic(diagnostic);
 
 			const handleListingNavigation = (): void => {
 				const currentUrl = location.href;
@@ -510,6 +520,7 @@ export async function startMarketplaceRuntime(
 					}
 					return;
 				}
+				reportListingDiagnostic(diagnostic);
 				if (listingRescanTimer !== null) {
 					clearTimeout(listingRescanTimer);
 				}
@@ -521,27 +532,18 @@ export async function startMarketplaceRuntime(
 				}, 250);
 			};
 
-			const listingUrlObserver = watchForChanges(() => {
-				if (location.href === lastListingUrl) {
-					return;
-				}
-				if (domCheckTimer !== null) {
-					clearTimeout(domCheckTimer);
-				}
-				domCheckTimer = setTimeout(() => {
-					domCheckTimer = null;
-					handleListingNavigation();
-				}, 50);
-			});
-
 			const navApi = getNavigationApi();
 			navApi?.addEventListener("navigate", handleListingNavigation);
 			window.addEventListener("popstate", handleListingNavigation);
 			window.addEventListener("hashchange", handleListingNavigation);
 
-			const onMessage = (message: unknown) => {
+			const onMessage = (
+				message: unknown,
+				_sender: unknown,
+				sendResponse: (response?: unknown) => void,
+			): boolean => {
 				if (!isRecord(message) || typeof message.type !== "string") {
-					return;
+					return false;
 				}
 				if (message.type === "REQUEST_SCOPED_SNAPSHOT") {
 					const requested = RequestedSnapshotSchema.safeParse(message.requestedSnapshot);
@@ -555,15 +557,32 @@ export async function startMarketplaceRuntime(
 							exclusions,
 						);
 					}
-					return;
+					return false;
 				}
-				if (message.type === "READ_PAGE_DIAGNOSTIC" && isListingUrl(location.href)) {
-					return diagnostic;
+				if (message.type === "READ_PAGE_DIAGNOSTIC") {
+					handleListingNavigation();
+					if (isListingUrl(location.href)) {
+						try {
+							sendResponse(diagnostic);
+						} catch {
+							// Sender popup may already be closed.
+						}
+					}
+					return false;
 				}
-				if (message.type === "RUN_MANUAL_FETCH" && isListingUrl(location.href)) {
-					harvester.rescanSearch(true);
-					return diagnostic;
+				if (message.type === "RUN_MANUAL_FETCH") {
+					handleListingNavigation();
+					if (isListingUrl(location.href)) {
+						harvester.rescanSearch(true);
+						try {
+							sendResponse(diagnostic);
+						} catch {
+							// Sender popup may already be closed.
+						}
+					}
+					return false;
 				}
+				return false;
 			};
 			browser.runtime.onMessage.addListener(onMessage);
 
@@ -576,11 +595,6 @@ export async function startMarketplaceRuntime(
 					clearTimeout(listingRescanTimer);
 					listingRescanTimer = null;
 				}
-				if (domCheckTimer !== null) {
-					clearTimeout(domCheckTimer);
-					domCheckTimer = null;
-				}
-				listingUrlObserver.disconnect();
 				navApi?.removeEventListener("navigate", handleListingNavigation);
 				window.removeEventListener("popstate", handleListingNavigation);
 				window.removeEventListener("hashchange", handleListingNavigation);
@@ -922,8 +936,31 @@ export async function startMarketplaceRuntime(
 			});
 		};
 
+		let lastReportedDiagnosticUrl: string | null = null;
+
+		const reportPdpDiagnosticOnce = (pageUrl: string): void => {
+			if (lastReportedDiagnosticUrl === pageUrl || location.href !== pageUrl) {
+				return;
+			}
+			lastReportedDiagnosticUrl = pageUrl;
+			void browser.runtime
+				.sendMessage({
+					type: "REPORT_TAB_DIAGNOSTIC",
+					diagnostic: classifyPageDiagnostic(),
+				})
+				.catch(() => undefined);
+		};
+
 		const runExtraction = async (force = false): Promise<void> => {
 			const pageUrl = location.href;
+			try {
+				await runExtractionForUrl(pageUrl, force);
+			} finally {
+				reportPdpDiagnosticOnce(pageUrl);
+			}
+		};
+
+		const runExtractionForUrl = async (pageUrl: string, force = false): Promise<void> => {
 			const urlProductId = getUrlProductId(initialAdapter, pageUrl);
 			const earlyCachedPromise =
 				urlProductId === initialUrlProductId
@@ -1178,19 +1215,44 @@ export async function startMarketplaceRuntime(
 			void runExtraction(true);
 		};
 
-		const onPdpMessage = (message: unknown) => {
+		const onPdpMessage = (
+			message: unknown,
+			_sender: unknown,
+			sendResponse: (response?: unknown) => void,
+		): boolean => {
 			if (!isRecord(message) || typeof message.type !== "string") {
-				return;
+				return false;
 			}
 			if (message.type === "READ_PAGE_DIAGNOSTIC") {
-				return classifyPageDiagnostic();
+				try {
+					sendResponse(classifyPageDiagnostic());
+				} catch {
+					// Sender popup may already be closed.
+				}
+				return false;
 			}
 			if (message.type === "RUN_MANUAL_FETCH") {
-				return (async () => {
-					await runExtraction(true);
-					return classifyPageDiagnostic();
-				})();
+				void runExtraction(true)
+					.then(() => classifyPageDiagnostic())
+					.then(
+						(diag) => {
+							try {
+								sendResponse(diag);
+							} catch {
+								// Sender popup may already be closed.
+							}
+						},
+						() => {
+							try {
+								sendResponse(classifyPageDiagnostic());
+							} catch {
+								// Sender popup may already be closed.
+							}
+						},
+					);
+				return true;
 			}
+			return false;
 		};
 		browser.runtime.onMessage.addListener(onPdpMessage);
 

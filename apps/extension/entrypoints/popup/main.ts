@@ -56,12 +56,13 @@ const globalStats = van.state<StatsResponse | null>(null);
 const { main, header, div, span, button, footer, section, label, input } = van.tags;
 let disposed = false;
 
-window.addEventListener("pagehide", () => {
+const disposePopup = (): void => {
 	disposed = true;
-});
-window.addEventListener("unload", () => {
-	disposed = true;
-});
+	loading.val = false;
+};
+
+window.addEventListener("pagehide", disposePopup);
+window.addEventListener("unload", disposePopup);
 
 function icon(node: IconNode, className = ""): SVGElement {
 	const svg = createElement(node, {
@@ -443,47 +444,24 @@ van.add(
 	),
 );
 
-async function loadSelectorDebugSetting(): Promise<void> {
-	if (!import.meta.env.DEV || disposed) {
-		return;
-	}
-	try {
-		const stored = await browser.storage.local.get(SELECTOR_DEBUG_KEY);
-		if (!disposed) {
-			selectorDebugEnabled.val = stored[SELECTOR_DEBUG_KEY] === true;
-		}
-	} catch {
-		if (!disposed) {
-			selectorDebugEnabled.val = false;
-		}
-	}
-}
-
-async function loadSyncStatus(): Promise<void> {
+async function loadPopupStorage(): Promise<void> {
 	if (disposed) {
 		return;
 	}
+	const keysToRead = [
+		"daam_sync_status",
+		USER_CONTRIBUTIONS_KEY,
+		...(import.meta.env.DEV ? [SELECTOR_DEBUG_KEY] : []),
+	];
 	try {
-		const stored = await browser.storage.local.get("daam_sync_status");
-		if (!disposed) {
-			updateSyncStatus(stored.daam_sync_status as SyncStatus | undefined);
-		}
-	} catch {
-		if (!disposed) {
-			model.val = { ...model.val, error: "Unable to read sync status" };
-		}
-	}
-}
-
-async function loadLocalContributions(): Promise<void> {
-	if (disposed) {
-		return;
-	}
-	try {
-		const stored = await browser.storage.local.get(USER_CONTRIBUTIONS_KEY);
+		const stored = await browser.storage.local.get(keysToRead);
 		if (disposed) {
 			return;
 		}
+		if (import.meta.env.DEV) {
+			selectorDebugEnabled.val = stored[SELECTOR_DEBUG_KEY] === true;
+		}
+		updateSyncStatus(stored.daam_sync_status as SyncStatus | undefined);
 		const value = stored[USER_CONTRIBUTIONS_KEY];
 		if (
 			value !== undefined &&
@@ -494,7 +472,7 @@ async function loadLocalContributions(): Promise<void> {
 		localContributions.val = value === undefined ? 0 : value;
 	} catch {
 		if (!disposed) {
-			model.val = { ...model.val, error: "Unable to read contribution count" };
+			model.val = { ...model.val, error: "Unable to read extension storage" };
 		}
 	}
 }
@@ -556,9 +534,7 @@ browser.storage.onChanged.addListener((changes, areaName) => {
 });
 
 void Promise.all([
-	loadSelectorDebugSetting(),
-	loadSyncStatus(),
-	loadLocalContributions(),
+	loadPopupStorage(),
 	loadGlobalStats(),
 	inspectActiveTab(),
 ]);

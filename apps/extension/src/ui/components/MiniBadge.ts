@@ -1,65 +1,49 @@
 import type { MiniVerdict } from "@daam/contracts";
 
-const BADGE_HOST_CLASS = "daam-mini-badge-host";
+const BADGE_STYLE_ELEMENT_ID = "daam-mini-badge-styles";
+const BADGE_CLASS = "daam-mb-badge";
+const BADGE_SELECTOR = '[data-daam-badge="1"]';
 const BADGE_STYLES = `
-	:host {
+	.${BADGE_CLASS} {
+		all: initial;
 		display: inline-flex;
-		vertical-align: middle;
-		margin-left: 6px;
-		contain: layout style paint;
-	}
-	.daam-mini-badge {
-		position: relative;
-		display: inline-flex;
-		width: 20px;
-		height: 20px;
-		box-sizing: border-box;
 		align-items: center;
 		justify-content: center;
-		border-radius: 50%;
+		width: 20px;
+		height: 20px;
+		margin-left: 6px;
+		box-sizing: border-box;
+		border-radius: 9999px;
 		vertical-align: middle;
 		cursor: help;
-		contain: layout style paint;
+		font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+		font-size: 11px;
+		font-weight: 700;
+		line-height: 1;
+		user-select: none;
 	}
-	.daam-mini-badge[data-tone="positive"] { background: #dcfce7; color: #15803d; }
-	.daam-mini-badge[data-tone="negative"] { background: #fee2e2; color: #b91c1c; }
-	.daam-mini-badge[data-tone="neutral"] { background: #f3f4f6; color: #6b7280; }
-	.daam-mini-badge svg { width: 12px; height: 12px; }
+	.${BADGE_CLASS}[data-tone="positive"] {
+		background-color: #dcfce7;
+		color: #15803d;
+	}
+	.${BADGE_CLASS}[data-tone="negative"] {
+		background-color: #fee2e2;
+		color: #b91c1c;
+	}
+	.${BADGE_CLASS}[data-tone="neutral"] {
+		background-color: #f3f4f6;
+		color: #6b7280;
+	}
 `;
 
-let sharedBadgeSheet: CSSStyleSheet | null | undefined;
-
-function getSharedBadgeSheet(): CSSStyleSheet | null {
-	if (sharedBadgeSheet !== undefined) {
-		return sharedBadgeSheet;
-	}
-	if (
-		typeof CSSStyleSheet !== "undefined" &&
-		typeof CSSStyleSheet.prototype.replaceSync === "function"
-	) {
-		try {
-			const sheet = new CSSStyleSheet();
-			sheet.replaceSync(BADGE_STYLES);
-			sharedBadgeSheet = sheet;
-			return sheet;
-		} catch {
-			sharedBadgeSheet = null;
-			return null;
-		}
-	}
-	sharedBadgeSheet = null;
-	return null;
-}
-
-function attachBadgeStyles(shadow: ShadowRoot): void {
-	const sheet = getSharedBadgeSheet();
-	if (sheet && "adoptedStyleSheets" in shadow) {
-		shadow.adoptedStyleSheets = [sheet];
+function ensureSharedBadgeStyles(): void {
+	if (document.getElementById(BADGE_STYLE_ELEMENT_ID)) {
 		return;
 	}
 	const style = document.createElement("style");
+	style.id = BADGE_STYLE_ELEMENT_ID;
 	style.textContent = BADGE_STYLES;
-	shadow.append(style);
+	(document.head ?? document.documentElement)?.append(style);
 }
 
 function badgeTone(verdict: MiniVerdict): "positive" | "negative" | "neutral" | null {
@@ -94,28 +78,15 @@ function iconFor(verdict: MiniVerdict): "down" | "up" | "minus" | null {
 	}
 }
 
-function makeIcon(kind: "down" | "up" | "minus"): SVGSVGElement {
-	const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-	svg.setAttribute("viewBox", "0 0 24 24");
-	svg.setAttribute("fill", "none");
-	svg.setAttribute("stroke", "currentColor");
-	svg.setAttribute("stroke-width", "2.25");
-	svg.setAttribute("stroke-linecap", "round");
-	svg.setAttribute("stroke-linejoin", "round");
-	svg.setAttribute("aria-hidden", "true");
-
-	const pathData =
-		kind === "down"
-			? ["m22 17-8.5-8.5-5 5L2 7", "M16 17h6v-6"]
-			: kind === "up"
-				? ["m22 7-8.5 8.5-5-5L2 17", "M16 7h6v6"]
-				: ["M5 12h14"];
-	for (const data of pathData) {
-		const path = document.createElementNS("http://www.w3.org/2000/svg", "path");
-		path.setAttribute("d", data);
-		svg.append(path);
+function symbolFor(kind: "down" | "up" | "minus"): string {
+	switch (kind) {
+		case "down":
+			return "↓";
+		case "up":
+			return "↑";
+		case "minus":
+			return "–";
 	}
-	return svg;
 }
 
 function formatMedianPrice(price: number): string {
@@ -131,14 +102,13 @@ function formatMedianPrice(price: number): string {
 }
 
 type PreparedMiniBadge =
-	| { action: "remove"; existingHost: HTMLElement }
+	| { action: "remove"; existingBadge: HTMLElement }
 	| {
 			action: "mount";
-			existingHost: HTMLElement | null;
+			existingBadge: HTMLElement | null;
 			priceContainer: HTMLElement;
-			verdict: MiniVerdict;
 			tone: "positive" | "negative" | "neutral";
-			icon: "down" | "up" | "minus";
+			symbol: string;
 			tooltip: string;
 	  };
 
@@ -151,26 +121,25 @@ function prepareMiniBadgeTarget(
 		return null;
 	}
 
-	const existingHost = card.querySelector<HTMLElement>(`.${BADGE_HOST_CLASS}`);
+	const existingBadge = card.querySelector<HTMLElement>(BADGE_SELECTOR);
 	const tone = badgeTone(verdict);
 	const icon = iconFor(verdict);
 	if (!tone || !icon) {
-		return existingHost ? { action: "remove", existingHost } : null;
+		return existingBadge ? { action: "remove", existingBadge } : null;
 	}
 
 	const visiblePrices = Array.from(card.querySelectorAll<HTMLElement>(".a-price")).filter(
 		(price) => {
+			if (price.getClientRects().length === 0) {
+				return false;
+			}
 			const style = window.getComputedStyle(price);
-			return (
-				price.getClientRects().length > 0 &&
-				style.display !== "none" &&
-				style.visibility !== "hidden"
-			);
+			return style.display !== "none" && style.visibility !== "hidden";
 		},
 	);
 	const firstVisiblePrice = visiblePrices[0];
 	if (!firstVisiblePrice) {
-		return existingHost ? { action: "remove", existingHost } : null;
+		return existingBadge ? { action: "remove", existingBadge } : null;
 	}
 
 	let priceContainer = firstVisiblePrice;
@@ -193,55 +162,48 @@ function prepareMiniBadgeTarget(
 
 	return {
 		action: "mount",
-		existingHost,
+		existingBadge,
 		priceContainer,
-		verdict,
 		tone,
-		icon,
+		symbol: symbolFor(icon),
 		tooltip,
 	};
 }
 
 function commitMiniBadge(prepared: PreparedMiniBadge): void {
 	if (prepared.action === "remove") {
-		prepared.existingHost.remove();
+		prepared.existingBadge.remove();
 		return;
 	}
 
-	const { existingHost, priceContainer, verdict, tone, icon, tooltip } = prepared;
-	if (existingHost?.shadowRoot) {
-		const existingBadge = existingHost.shadowRoot.querySelector<HTMLElement>(".daam-mini-badge");
-		if (existingBadge) {
-			existingBadge.dataset.tone = tone;
-			existingBadge.dataset.daamTip = tooltip;
-			existingBadge.title = tooltip;
-			existingBadge.setAttribute("aria-label", verdict.label);
-			existingBadge.replaceChildren(makeIcon(icon));
+	ensureSharedBadgeStyles();
+
+	const { existingBadge, priceContainer, tone, symbol, tooltip } = prepared;
+	if (existingBadge) {
+		if (
+			existingBadge.dataset.tone === tone &&
+			existingBadge.dataset.daamTip === tooltip &&
+			existingBadge.textContent === symbol
+		) {
 			return;
 		}
+		existingBadge.dataset.tone = tone;
+		existingBadge.dataset.daamTip = tooltip;
+		existingBadge.title = tooltip;
+		existingBadge.textContent = symbol;
+		return;
 	}
 
-	const host = existingHost ?? document.createElement("span");
-	host.className = BADGE_HOST_CLASS;
-	host.dataset.daamUi = "true";
-	host.style.cssText =
-		"display:inline-flex;vertical-align:middle;margin-left:6px;contain:layout style paint;";
-	const shadow = host.shadowRoot ?? host.attachShadow({ mode: "open" });
-	shadow.replaceChildren();
-	attachBadgeStyles(shadow);
-
 	const badge = document.createElement("span");
-	badge.className = "daam-mini-badge";
+	badge.className = BADGE_CLASS;
+	badge.dataset.daamBadge = "1";
+	badge.dataset.daamUi = "true";
 	badge.dataset.tone = tone;
 	badge.dataset.daamTip = tooltip;
 	badge.title = tooltip;
-	badge.setAttribute("aria-label", verdict.label);
-	badge.append(makeIcon(icon));
-	shadow.append(badge);
-
-	if (!existingHost) {
-		priceContainer.insertAdjacentElement("afterend", host);
-	}
+	badge.setAttribute("aria-hidden", "true");
+	badge.textContent = symbol;
+	priceContainer.insertAdjacentElement("afterend", badge);
 }
 
 /**

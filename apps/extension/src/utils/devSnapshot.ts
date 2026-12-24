@@ -360,6 +360,9 @@ function postIssueJson(
 	path: "/snapshot" | "/resolve",
 	payload: SnapshotRequest | ResolveRequest,
 ): Promise<boolean> {
+	if (path === "/snapshot" && issueRequestQueues.has(issueId)) {
+		return Promise.resolve(false);
+	}
 	const previous = issueRequestQueues.get(issueId) ?? Promise.resolve();
 	const request = previous
 		.then(
@@ -600,9 +603,9 @@ export class DevSnapshotTracker {
 			this.capture("RUNTIME_EXCEPTION", counts);
 		} else if (totalUniqueAsins > 0 && extractedCount === 0) {
 			this.capture("ZERO_EXTRACTION", counts);
-		} else if (matchedCardCount > 0 && missingFieldsCount > 0) {
+		} else if (pageType === "pdp" && matchedCardCount > 0 && missingFieldsCount > 0) {
 			this.capture("PARTIAL_DATA_DROP", counts);
-		} else if (totalUniqueAsins > 0 && extractedCount < totalUniqueAsins) {
+		} else if (pageType === "pdp" && totalUniqueAsins > 0 && extractedCount < totalUniqueAsins) {
 			this.capture("LOW_COVERAGE", counts);
 		} else if (
 			totalUniqueAsins > 0 &&
