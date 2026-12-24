@@ -1,0 +1,43 @@
+{
+  "siteKey": "flipkart",
+  "version": 1,
+  "defaultPlatform": "flipkart",
+  "defaultVertical": "ecommerce",
+  "domains": ["www.flipkart.com", "flipkart.com"],
+  "privacyExcludePatterns": [
+    "/viewcart",
+    "/checkout",
+    "/account",
+    "/orders",
+    "/plus",
+    "/travel",
+    "/flights",
+    "/login",
+    "/supercoin"
+  ],
+  "subStoreRules": [
+    {
+      "tag": "minutes",
+      "queryKey": "marketplace",
+      "queryValuePattern": "^HYPERLOCAL$",
+      "pathPattern": "/(flipkart-minutes|hyperlocal-)",
+      "platformOverride": "flipkart_minutes",
+      "verticalOverride": "quick_commerce"
+    },
+    {
+      "tag": "books",
+      "pathPattern": "/books(/|$)",
+      "breadcrumbKeywords": ["Books"],
+      "platformOverride": "flipkart",
+      "verticalOverride": "ecommerce"
+    }
+  ],
+  "pdpChipAnchors": ["h1"],
+  "listingCardSelectors": ["[data-id]"],
+  "priceSelectors": ["[data-daam-price=\"1\"]", "a[href*=\"/p/\"]"],
+  "useJsonLd": true,
+  "mainWorldTap": {
+    "hydrationGlobals": ["__INITIAL_STATE__"],
+    "urlAllowPatterns": ["/api/\\d+/page/fetch\\b", "/api/\\d+/product/"]
+  }
+}

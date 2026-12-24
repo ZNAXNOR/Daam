@@ -1,0 +1,14 @@
+{
+  "siteKey": "netmeds",
+  "version": 1,
+  "defaultPlatform": "netmeds",
+  "defaultVertical": "pharma",
+  "domains": ["www.netmeds.com", "netmeds.com"],
+  "privacyExcludePatterns": ["/checkout", "/cart", "/customer", "/orders", "/prescriptions"],
+  "subStoreRules": [],
+  "pdpChipAnchors": ["h1"],
+  "listingCardSelectors": [],
+  "priceSelectors": [],
+  "useJsonLd": true,
+  "mainWorldTap": null
+}

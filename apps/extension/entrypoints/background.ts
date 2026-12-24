@@ -46,11 +46,23 @@ import {
 	SELECTORS_TTL_MS,
 } from "../src/config/selectorLoader";
 import {
+	getInMemorySiteConfig,
+	refreshSiteRegistryIfStale,
+	resolveSubStoreContext,
+} from "../src/config/siteRegistryLoader";
+import {
 	isAmazonDiscoveryPage,
 	isAmazonListingPage,
 	isPageDiagnostic,
 	type PageDiagnostic,
 } from "../src/diagnostics";
+import {
+	extractFlipkartProductId,
+	isFlipkartHost,
+	isFlipkartListingUrl,
+	isFlipkartMinutesUrl,
+	isFlipkartPdpUrl,
+} from "../src/extractors/flipkartData";
 import type {
 	BatchIngestMessage,
 	GetMiniVerdictsMessage,
@@ -151,6 +163,7 @@ const INSTALL_ID_KEY = "daam_install_id";
 
 const PLATFORM_DOMAINS: Partial<Record<StorePlatform, string>> = {
 	amazon_in: "amazon.in",
+	amazon_now: "amazon.in",
 	amazon_com: "amazon.com",
 	amazon_uk: "amazon.co.uk",
 	amazon_de: "amazon.de",
@@ -158,6 +171,8 @@ const PLATFORM_DOMAINS: Partial<Record<StorePlatform, string>> = {
 	amazon_jp: "amazon.co.jp",
 	amazon_au: "amazon.com.au",
 	flipkart: "flipkart.com",
+	flipkart_minutes: "flipkart.com",
+	truemeds_labs: "truemeds.in",
 	walmart: "walmart.com",
 	target: "target.com",
 };
@@ -839,6 +854,16 @@ function platformForUrl(
 	url: URL,
 	selectorGroups: Awaited<ReturnType<typeof loadSelectors>>,
 ): StorePlatform | null {
+	if (url.hostname === "amazon.in" || url.hostname.endsWith(".amazon.in")) {
+		const amazonConfig = getInMemorySiteConfig("amazon_in");
+		if (amazonConfig) {
+			return resolveSubStoreContext(amazonConfig, url).platform;
+		}
+		return "amazon_in";
+	}
+	if (isFlipkartHost(url.hostname)) {
+		return isFlipkartMinutesUrl(url) ? "flipkart_minutes" : "flipkart";
+	}
 	for (const key of Object.keys(selectorGroups)) {
 		const parsedPlatform = StorePlatformSchema.safeParse(key);
 		if (!parsedPlatform.success) {
@@ -863,7 +888,31 @@ function classifyUrl(url: string, platform?: StorePlatform): PageDiagnostic {
 	})();
 	if (platform) {
 		const parsed = new URL(url);
-		if (platform === "amazon_in" && isAmazonDiscoveryPage(parsed)) {
+		if (platform === "flipkart" || platform === "flipkart_minutes") {
+			if (isFlipkartListingUrl(parsed)) {
+				return {
+					state: "search",
+					url,
+					hostname,
+					platform,
+					domHints: [`${platform} listing URL`],
+				};
+			}
+			const flipkartPid = extractFlipkartProductId(parsed);
+			const isFlipkartPdp = isFlipkartPdpUrl(parsed);
+			return {
+				state: isFlipkartPdp ? "product_failed" : "unsure",
+				url,
+				hostname,
+				platform,
+				...(flipkartPid ? { asin: flipkartPid } : {}),
+				failureReason: isFlipkartPdp
+					? "A current price could not be read from this page."
+					: undefined,
+				domHints: isFlipkartPdp ? ["URL product path"] : [],
+			};
+		}
+		if ((platform === "amazon_in" || platform === "amazon_now") && isAmazonDiscoveryPage(parsed)) {
 			return {
 				state: "search",
 				url,
@@ -1499,6 +1548,7 @@ async function refreshConfigsIfStale(): Promise<void> {
 		return configRefreshInFlight;
 	}
 	configRefreshInFlight = Promise.all([
+		refreshSiteRegistryIfStale(API_URL),
 		refreshSingleConfig({
 			url: import.meta.env.WXT_SELECTORS_URL,
 			cacheKey: SELECTORS_CACHE_KEY,

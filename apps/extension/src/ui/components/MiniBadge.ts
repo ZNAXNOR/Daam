@@ -128,32 +128,49 @@ function prepareMiniBadgeTarget(
 		return existingBadge ? { action: "remove", existingBadge } : null;
 	}
 
+	const isVisibleElement = (el: HTMLElement): boolean => {
+		if (el.getClientRects().length === 0) {
+			return false;
+		}
+		const style = window.getComputedStyle(el);
+		return style.display !== "none" && style.visibility !== "hidden";
+	};
+
 	const visiblePrices = Array.from(card.querySelectorAll<HTMLElement>(".a-price")).filter(
-		(price) => {
-			if (price.getClientRects().length === 0) {
-				return false;
-			}
-			const style = window.getComputedStyle(price);
-			return style.display !== "none" && style.visibility !== "hidden";
-		},
+		isVisibleElement,
 	);
-	const firstVisiblePrice = visiblePrices[0];
-	if (!firstVisiblePrice) {
-		return existingBadge ? { action: "remove", existingBadge } : null;
+	let priceContainer = visiblePrices[0] ?? null;
+
+	if (priceContainer) {
+		for (const selector of priceSelectors) {
+			try {
+				const priceElement = card.querySelector(selector);
+				const candidate = priceElement?.closest<HTMLElement>(".a-price");
+				if (candidate && visiblePrices.includes(candidate)) {
+					priceContainer = candidate;
+					break;
+				}
+			} catch {
+				continue;
+			}
+		}
+	} else {
+		for (const selector of priceSelectors) {
+			try {
+				const candidates = Array.from(card.querySelectorAll<HTMLElement>(selector));
+				const visibleCandidate = candidates.find(isVisibleElement);
+				if (visibleCandidate) {
+					priceContainer = visibleCandidate;
+					break;
+				}
+			} catch {
+				continue;
+			}
+		}
 	}
 
-	let priceContainer = firstVisiblePrice;
-	for (const selector of priceSelectors) {
-		try {
-			const priceElement = card.querySelector(selector);
-			const candidate = priceElement?.closest<HTMLElement>(".a-price");
-			if (candidate && visiblePrices.includes(candidate)) {
-				priceContainer = candidate;
-				break;
-			}
-		} catch {
-			continue;
-		}
+	if (!priceContainer) {
+		return existingBadge ? { action: "remove", existingBadge } : null;
 	}
 
 	const tooltip = verdict.medianPrice

@@ -1,0 +1,14 @@
+{
+  "siteKey": "zepto",
+  "version": 1,
+  "defaultPlatform": "zepto",
+  "defaultVertical": "quick_commerce",
+  "domains": ["www.zeptonow.com", "zeptonow.com"],
+  "privacyExcludePatterns": ["/cart", "/checkout", "/account", "/orders", "/login"],
+  "subStoreRules": [],
+  "pdpChipAnchors": ["h1"],
+  "listingCardSelectors": ["[data-testid*=\"product\"]"],
+  "priceSelectors": [],
+  "useJsonLd": true,
+  "mainWorldTap": null
+}

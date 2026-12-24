@@ -17,6 +17,7 @@ export interface MainWorldBridgeMessage {
 }
 
 const DEFAULT_MAX_PAYLOAD_BYTES = 512_000;
+const MAX_REPLAY_BUFFER = 15;
 
 function compilePatterns(patterns: string[]): RegExp[] {
 	const compiled: RegExp[] = [];
@@ -57,6 +58,34 @@ export function installMainWorldTap(config: MainWorldTapConfig): void {
 		const maxPayloadBytes = config.maxPayloadBytes ?? DEFAULT_MAX_PAYLOAD_BYTES;
 		const allowPatterns = compilePatterns(config.urlAllowPatterns);
 		const targetOrigin = window.location.origin;
+		const replayBuffer: MainWorldBridgeMessage[] = [];
+		let bridgeReady = false;
+
+		const handleBridgeReady = (event: MessageEvent): void => {
+			if (event.source !== window || event.origin !== targetOrigin) {
+				return;
+			}
+			const data = event.data as Record<string, unknown> | null | undefined;
+			if (
+				!data ||
+				typeof data !== "object" ||
+				data.channelToken !== config.channelToken ||
+				data.kind !== "BRIDGE_READY"
+			) {
+				return;
+			}
+			bridgeReady = true;
+			window.removeEventListener("message", handleBridgeReady);
+			const pending = replayBuffer.splice(0, replayBuffer.length);
+			for (const buffered of pending) {
+				try {
+					window.postMessage(buffered, targetOrigin);
+				} catch {
+					// Never throw into host page execution.
+				}
+			}
+		};
+		window.addEventListener("message", handleBridgeReady);
 
 		const postPayload = (
 			kind: MainWorldBridgeMessage["kind"],
@@ -72,6 +101,13 @@ export function installMainWorldTap(config: MainWorldTapConfig): void {
 					...(globalKey ? { globalKey } : {}),
 					payload,
 				};
+				if (!bridgeReady) {
+					if (replayBuffer.length >= MAX_REPLAY_BUFFER) {
+						replayBuffer.shift();
+					}
+					replayBuffer.push(message);
+					return;
+				}
 				window.postMessage(message, targetOrigin);
 			} catch {
 				// Never throw into host page execution.

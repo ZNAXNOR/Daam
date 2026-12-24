@@ -1,0 +1,14 @@
+{
+  "siteKey": "instamart",
+  "version": 1,
+  "defaultPlatform": "instamart",
+  "defaultVertical": "quick_commerce",
+  "domains": ["www.swiggy.com", "swiggy.com"],
+  "privacyExcludePatterns": ["/cart", "/checkout", "/my-account", "/orders", "/login"],
+  "subStoreRules": [],
+  "pdpChipAnchors": ["h1"],
+  "listingCardSelectors": ["[data-testid*=\"item\"]"],
+  "priceSelectors": [],
+  "useJsonLd": true,
+  "mainWorldTap": null
+}

@@ -1,0 +1,14 @@
+{
+  "siteKey": "orange_health",
+  "version": 1,
+  "defaultPlatform": "orange_health",
+  "defaultVertical": "lab_test",
+  "domains": ["www.orangehealth.in", "orangehealth.in"],
+  "privacyExcludePatterns": ["/cart", "/checkout", "/bookings", "/reports", "/patients"],
+  "subStoreRules": [],
+  "pdpChipAnchors": ["h1"],
+  "listingCardSelectors": [],
+  "priceSelectors": [],
+  "useJsonLd": true,
+  "mainWorldTap": null
+}

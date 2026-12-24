@@ -4,26 +4,81 @@ import {
 	type ProductIngestItem,
 	type ProductPayload,
 } from "@daam/contracts";
-import type { CarouselSelectors, PageType, PlatformAdapter } from "../harvesting/platformAdapter";
+import type { BridgePayloadEvent } from "../bridge/isolatedBridge";
+import { isPrivatePath } from "../bridge/privacyGuard";
+import { isExcludedUrl } from "../config/exclusionLoader";
+import {
+	extractFlipkartCardFallback,
+	extractFlipkartCardId,
+	extractFlipkartPdp,
+	extractFlipkartProductId,
+	findFlipkartCardElements,
+	findFlipkartCardPriceElement,
+	getFlipkartLocationKey,
+	isFlipkartHost,
+	isFlipkartListingUrl,
+	isFlipkartMinutesUrl,
+	isFlipkartPdpUrl,
+	parseFlipkartPageData,
+	type FlipkartPlatform,
+} from "../extractors/flipkartData";
+import type {
+	BridgeParseResult,
+	CarouselSelectors,
+	PageType,
+	PlatformAdapter,
+} from "../harvesting/platformAdapter";
 import { DEFAULT_PII_BLOCKLIST_SELECTORS } from "../utils/domPruner";
 
-/**
- * Disabled stub adapter for Flipkart.
- * Pending selector rules, DOM/state extractors, and offline fixture coverage.
- */
-export class FlipkartStubAdapter implements PlatformAdapter {
-	readonly platform = "flipkart" as const;
-	readonly vertical = "ecommerce" as const;
+const MAX_ADAPTER_CACHE_ITEMS = 200;
 
-	matchesUrl(_url: URL): boolean {
-		return false;
+const FLIPKART_PRIVACY_PATTERNS: RegExp[] = [
+	/\/(viewcart|checkout|account|orders|plus|travel|flights|login|supercoin)\b/i,
+];
+
+function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_ADAPTER_CACHE_ITEMS): void {
+	if (!map.has(key) && map.size >= max) {
+		const oldest = map.keys().next().value;
+		if (oldest !== undefined) {
+			map.delete(oldest);
+		}
+	}
+	map.set(key, value);
+}
+
+abstract class BaseFlipkartAdapter implements PlatformAdapter {
+	abstract readonly platform: FlipkartPlatform;
+	abstract readonly vertical: "ecommerce" | "quick_commerce";
+
+	private readonly cachedItems = new Map<string, ProductIngestItem>();
+	private readonly cachedPdps = new Map<string, ProductPayload>();
+
+	abstract matchesUrl(url: URL): boolean;
+
+	isExcluded(url: URL, exclusions: ExclusionsConfig): boolean {
+		if (!isFlipkartHost(url.hostname)) {
+			return true;
+		}
+		if (isPrivatePath(url.href)) {
+			return true;
+		}
+		const pathname = url.pathname;
+		if (FLIPKART_PRIVACY_PATTERNS.some((pattern) => pattern.test(pathname))) {
+			return true;
+		}
+		return isExcludedUrl(url.href, exclusions);
 	}
 
-	isExcluded(_url: URL, _exclusions: ExclusionsConfig): boolean {
-		return true;
-	}
-
-	classifyPage(_url: URL, _doc: Document): PageType {
+	classifyPage(url: URL, _doc: Document): PageType {
+		if (!this.matchesUrl(url)) {
+			return "excluded";
+		}
+		if (isFlipkartPdpUrl(url)) {
+			return "pdp";
+		}
+		if (isFlipkartListingUrl(url)) {
+			return "listing";
+		}
 		return "excluded";
 	}
 
@@ -35,55 +90,141 @@ export class FlipkartStubAdapter implements PlatformAdapter {
 		return null;
 	}
 
-	getPriceSelectors(_pageType: "pdp" | "listing"): string[] {
-		return [];
+	getPriceSelectors(pageType: "pdp" | "listing"): string[] {
+		if (pageType === "listing") {
+			return ['[data-daam-price="1"]', 'a[href*="/p/"]'];
+		}
+		return ["h1"];
 	}
 
 	getSearchCardSelectors(): string[] {
-		return [];
+		return ['[data-id]'];
 	}
 
 	getCompiledCardSelector(): string {
-		return "";
+		return "[data-id]";
 	}
 
 	getCarouselSelectors(): CarouselSelectors | null {
 		return null;
 	}
 
-	extractProductIdFromUrl(_url: URL): string | null {
-		return null;
+	extractProductIdFromUrl(url: URL): string | null {
+		return extractFlipkartProductId(url);
 	}
 
-	extractCardProductId(_el: Element): string | null {
-		return null;
+	extractCardProductId(el: Element): string | null {
+		return extractFlipkartCardId(el);
 	}
 
-	extractPdp(_doc: Document): ProductPayload | null {
-		return null;
+	extractPdp(doc: Document): ProductPayload | null {
+		const url = new URL(doc.location?.href ?? window.location.href);
+		const pid = extractFlipkartProductId(url);
+		const cachedPdp = pid ? this.cachedPdps.get(pid) ?? null : null;
+		return extractFlipkartPdp(doc, url, this.platform, cachedPdp);
 	}
 
-	extractSearchCard(_el: Element): ProductIngestItem | null {
-		return null;
+	extractSearchCard(el: Element): ProductIngestItem | null {
+		const pid = extractFlipkartCardId(el);
+		if (!pid) {
+			return null;
+		}
+		const priceEl = findFlipkartCardPriceElement(el);
+		if (priceEl && !priceEl.hasAttribute("data-daam-price")) {
+			priceEl.setAttribute("data-daam-price", "1");
+		}
+		return this.cachedItems.get(pid) ?? extractFlipkartCardFallback(el);
 	}
 
 	extractCarouselCard(_el: Element): ProductIngestItem | null {
 		return null;
 	}
 
-	findAnchorFallbackCards(_root: ParentNode, _capturedIds: Set<string>): Element[] {
-		return [];
+	findAnchorFallbackCards(root: ParentNode, capturedIds: Set<string>): Element[] {
+		return findFlipkartCardElements(root, capturedIds);
 	}
 
-	extractAnchorFallbackCard(_el: Element): ProductIngestItem | null {
-		return null;
+	extractAnchorFallbackCard(el: Element): ProductIngestItem | null {
+		return this.extractSearchCard(el);
 	}
 
-	getSnapshotScopeSelectors(_pageType: "pdp" | "listing"): string[] {
-		return [];
+	getSnapshotScopeSelectors(pageType: "pdp" | "listing"): string[] {
+		return pageType === "pdp" ? ["#container", "main"] : ["[data-id]", "#container"];
 	}
 
 	getPiiExcludeSelectors(): string[] {
 		return [...DEFAULT_PII_BLOCKLIST_SELECTORS];
+	}
+
+	getPdpChipAnchorSelectors(): string[] {
+		return ["h1"];
+	}
+
+	getPdpWatchRootSelectors(): string[] {
+		return ["h1", "#container"];
+	}
+
+	getPrivacyExcludePathPatterns(): RegExp[] {
+		return [...FLIPKART_PRIVACY_PATTERNS];
+	}
+
+	parseNetworkPayload(event: BridgePayloadEvent): BridgeParseResult | null {
+		let parsedUrl: URL;
+		try {
+			parsedUrl = new URL(event.url, "https://www.flipkart.com");
+		} catch {
+			return null;
+		}
+		return this.ingestParsedPage(event.payload, parsedUrl);
+	}
+
+	parseHydrationPayload(
+		_globalKey: string,
+		payload: unknown,
+		url: URL,
+	): BridgeParseResult | null {
+		return this.ingestParsedPage(payload, url);
+	}
+
+	private ingestParsedPage(payload: unknown, url: URL): BridgeParseResult | null {
+		const parsed = parseFlipkartPageData(payload, {
+			platform: this.platform,
+			url,
+		});
+		if (!parsed) {
+			return null;
+		}
+		if (parsed.pdp) {
+			setBounded(this.cachedPdps, parsed.pdp.productId, parsed.pdp);
+		}
+		for (const item of parsed.items) {
+			setBounded(this.cachedItems, item.productId, item);
+		}
+		return {
+			...(parsed.pdp ? { pdp: parsed.pdp } : {}),
+			...(parsed.items.length > 0 ? { items: parsed.items } : {}),
+		};
+	}
+}
+
+export class FlipkartAdapter extends BaseFlipkartAdapter {
+	readonly platform = "flipkart" as const;
+	readonly vertical = "ecommerce" as const;
+
+	matchesUrl(url: URL): boolean {
+		return isFlipkartHost(url.hostname) && !isFlipkartMinutesUrl(url);
+	}
+}
+
+export class FlipkartMinutesAdapter extends BaseFlipkartAdapter {
+	readonly platform = "flipkart_minutes" as const;
+	readonly vertical = "quick_commerce" as const;
+
+	matchesUrl(url: URL): boolean {
+		return isFlipkartMinutesUrl(url);
+	}
+
+	getLocationKey(doc: Document): string | null {
+		return getFlipkartLocationKey(doc);
 	}
 }

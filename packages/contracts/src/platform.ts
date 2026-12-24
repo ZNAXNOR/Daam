@@ -2,6 +2,7 @@ import { z } from "zod";
 
 export const StorePlatformSchema = z.enum([
 	"amazon_in",
+	"amazon_now",
 	"amazon_com",
 	"amazon_uk",
 	"amazon_de",
@@ -23,6 +24,7 @@ export const StorePlatformSchema = z.enum([
 	"pharmeasy",
 	"pharmeasy_labs",
 	"truemeds",
+	"truemeds_labs",
 	"netmeds",
 	"orange_health",
 ]);
@@ -51,6 +53,7 @@ export const PLATFORM_VERTICAL_MAP: Record<StorePlatform, MarketplaceVertical> =
 	target: "ecommerce",
 	snapdeal: "ecommerce",
 	blinkit: "quick_commerce",
+	amazon_now: "quick_commerce",
 	flipkart_minutes: "quick_commerce",
 	zepto: "quick_commerce",
 	instamart: "quick_commerce",
@@ -62,6 +65,7 @@ export const PLATFORM_VERTICAL_MAP: Record<StorePlatform, MarketplaceVertical> =
 	netmeds: "pharma",
 	tata_1mg_labs: "lab_test",
 	pharmeasy_labs: "lab_test",
+	truemeds_labs: "lab_test",
 	orange_health: "lab_test",
 };
 

@@ -8,6 +8,10 @@ export default defineConfig({
 				import.meta.dirname,
 				"../../packages/contracts/src/index.ts",
 			),
+			"@daam/site-configs": path.resolve(
+				import.meta.dirname,
+				"../../packages/site-configs/src/index.ts",
+			),
 		},
 	},
 	test: {

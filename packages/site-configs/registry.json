@@ -1,0 +1,145 @@
+{
+  "schemaVersion": 1,
+  "generatedAt": "2026-12-24T05:00:51.963Z",
+  "sites": {
+    "amazon_in": {
+      "enabled": true,
+      "domains": [
+        "www.amazon.in",
+        "amazon.in",
+        "business.amazon.in"
+      ],
+      "configPath": "sites/amazon_in.json",
+      "sha256": "823372df9df7192561a5d0b8cd51c0eade46a1ab03999a473dd1e8529bb37fef",
+      "platforms": [
+        "amazon_in",
+        "amazon_now"
+      ]
+    },
+    "bigbasket": {
+      "enabled": false,
+      "domains": [
+        "www.bigbasket.com",
+        "bigbasket.com"
+      ],
+      "configPath": "sites/bigbasket.json",
+      "sha256": "cac9c74d5092eab4523c4ae5777db549dce8a53a96aeccd364cc78a087af90f9",
+      "platforms": [
+        "bigbasket",
+        "bbnow"
+      ]
+    },
+    "blinkit": {
+      "enabled": false,
+      "domains": [
+        "blinkit.com",
+        "www.blinkit.com"
+      ],
+      "configPath": "sites/blinkit.json",
+      "sha256": "704f939fd1020cc393f64a80343dbcaac37aeac6ec85b7e77475223ed7b59ef4",
+      "platforms": [
+        "blinkit"
+      ]
+    },
+    "flipkart": {
+      "enabled": true,
+      "domains": [
+        "www.flipkart.com",
+        "flipkart.com"
+      ],
+      "configPath": "sites/flipkart.json",
+      "sha256": "a6b0cd442bbfec0a0b9b2e480bae6fa019c8a1805ff6490794e9950cd9d35b1e",
+      "platforms": [
+        "flipkart",
+        "flipkart_minutes"
+      ]
+    },
+    "instamart": {
+      "enabled": false,
+      "domains": [
+        "www.swiggy.com",
+        "swiggy.com"
+      ],
+      "configPath": "sites/instamart.json",
+      "sha256": "25bdbf2c58234ed4eb0453f94b58e3a1e0a39dc5a59e3361af7add3c654e7155",
+      "platforms": [
+        "instamart"
+      ]
+    },
+    "netmeds": {
+      "enabled": false,
+      "domains": [
+        "www.netmeds.com",
+        "netmeds.com"
+      ],
+      "configPath": "sites/netmeds.json",
+      "sha256": "52323b1ca99b8c67703e179eee5fd223e949855c1dd58dfe5a779f3d176ac31c",
+      "platforms": [
+        "netmeds"
+      ]
+    },
+    "orange_health": {
+      "enabled": false,
+      "domains": [
+        "www.orangehealth.in",
+        "orangehealth.in"
+      ],
+      "configPath": "sites/orange_health.json",
+      "sha256": "70c056fe589f035f17ed2bda80c06e344ad4f24c2d4d8cbd31603b7a03005de8",
+      "platforms": [
+        "orange_health"
+      ]
+    },
+    "pharmeasy": {
+      "enabled": false,
+      "domains": [
+        "pharmeasy.in",
+        "www.pharmeasy.in"
+      ],
+      "configPath": "sites/pharmeasy.json",
+      "sha256": "bf6c35af6815bfd8ea804797f0ae99f13cd497a1740ee6264c15ce1ced64ace5",
+      "platforms": [
+        "pharmeasy",
+        "pharmeasy_labs"
+      ]
+    },
+    "tata_1mg": {
+      "enabled": false,
+      "domains": [
+        "www.1mg.com",
+        "1mg.com"
+      ],
+      "configPath": "sites/tata_1mg.json",
+      "sha256": "3ceed2ce89b058e0a5945853035c41592daffdbea34db328ee1f3b2c10643182",
+      "platforms": [
+        "tata_1mg",
+        "tata_1mg_labs"
+      ]
+    },
+    "truemeds": {
+      "enabled": false,
+      "domains": [
+        "www.truemeds.in",
+        "truemeds.in"
+      ],
+      "configPath": "sites/truemeds.json",
+      "sha256": "f3ee7eac8a794091cbeea1ea1db81e3949be8981aebb29f1eb2e0c7d69ae59c8",
+      "platforms": [
+        "truemeds",
+        "truemeds_labs"
+      ]
+    },
+    "zepto": {
+      "enabled": false,
+      "domains": [
+        "www.zeptonow.com",
+        "zeptonow.com"
+      ],
+      "configPath": "sites/zepto.json",
+      "sha256": "e50d55bcf6f893253deb672fcbfbcc913e10087df630816fb1b061c5945f59e8",
+      "platforms": [
+        "zepto"
+      ]
+    }
+  }
+}

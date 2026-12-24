@@ -1,0 +1,21 @@
+{
+  "siteKey": "tata_1mg",
+  "version": 1,
+  "defaultPlatform": "tata_1mg",
+  "defaultVertical": "pharma",
+  "domains": ["www.1mg.com", "1mg.com"],
+  "privacyExcludePatterns": ["/cart", "/checkout", "/orders", "/prescriptions", "/login"],
+  "subStoreRules": [
+    {
+      "tag": "labs",
+      "pathPattern": "/labs(/|$)",
+      "platformOverride": "tata_1mg_labs",
+      "verticalOverride": "lab_test"
+    }
+  ],
+  "pdpChipAnchors": ["h1"],
+  "listingCardSelectors": [],
+  "priceSelectors": [],
+  "useJsonLd": true,
+  "mainWorldTap": null
+}

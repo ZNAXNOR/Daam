@@ -1,0 +1,14 @@
+{
+  "siteKey": "blinkit",
+  "version": 1,
+  "defaultPlatform": "blinkit",
+  "defaultVertical": "quick_commerce",
+  "domains": ["blinkit.com", "www.blinkit.com"],
+  "privacyExcludePatterns": ["/cart", "/checkout", "/account", "/orders", "/login"],
+  "subStoreRules": [],
+  "pdpChipAnchors": ["h1"],
+  "listingCardSelectors": ["[data-pf=\"reset\"]"],
+  "priceSelectors": [],
+  "useJsonLd": true,
+  "mainWorldTap": null
+}

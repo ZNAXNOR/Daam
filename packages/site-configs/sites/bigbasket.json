@@ -1,0 +1,21 @@
+{
+  "siteKey": "bigbasket",
+  "version": 1,
+  "defaultPlatform": "bigbasket",
+  "defaultVertical": "quick_commerce",
+  "domains": ["www.bigbasket.com", "bigbasket.com"],
+  "privacyExcludePatterns": ["/basket", "/checkout", "/member", "/orders", "/login"],
+  "subStoreRules": [
+    {
+      "tag": "bbnow",
+      "pathPattern": "/(bbnow|now)(/|$)",
+      "platformOverride": "bbnow",
+      "verticalOverride": "quick_commerce"
+    }
+  ],
+  "pdpChipAnchors": ["h1"],
+  "listingCardSelectors": [],
+  "priceSelectors": [],
+  "useJsonLd": true,
+  "mainWorldTap": null
+}

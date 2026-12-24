@@ -3,6 +3,7 @@ import { z } from "zod";
 export * from "./product";
 export * from "./platform";
 export * from "./report";
+export * from "./siteConfig";
 export * from "./stats";
 export * from "./telemetry";
 

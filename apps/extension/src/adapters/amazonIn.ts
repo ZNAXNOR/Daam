@@ -5,6 +5,10 @@ import {
 	type ProductPayload,
 } from "@daam/contracts";
 import { BUNDLED_EXCLUSIONS, isExcludedUrl } from "../config/exclusionLoader";
+import {
+	getInMemorySiteConfig,
+	resolveSubStoreContext,
+} from "../config/siteRegistryLoader";
 import bundledSelectors from "../config/selectors.json";
 import { isAmazonDiscoveryPage, isAmazonListingPage } from "../diagnostics";
 import { extractAmazonData, inspectAmazonPage } from "../extractors/amazon";
@@ -41,6 +45,20 @@ const PDP_CHIP_ANCHOR_SELECTORS = [
 	"#title",
 ];
 const PDP_WATCH_ROOT_SELECTORS = ["#dp-container", "input#ASIN"];
+
+function extractAmazonBreadcrumbs(doc: Document): string[] {
+	const links = doc.querySelectorAll(
+		"#wayfinding-breadcrumbs_feature_div a, .a-breadcrumb a",
+	);
+	const crumbs: string[] = [];
+	for (const link of links) {
+		const text = link.textContent?.trim();
+		if (text) {
+			crumbs.push(text);
+		}
+	}
+	return crumbs;
+}
 
 export class AmazonInAdapter implements PlatformAdapter {
 	readonly platform = "amazon_in" as const;
@@ -145,20 +163,90 @@ export class AmazonInAdapter implements PlatformAdapter {
 		return null;
 	}
 
-	extractPdp(doc: Document): Promise<ProductPayload | null> {
-		return extractAmazonData(this.selectors, doc);
+	async extractPdp(doc: Document): Promise<ProductPayload | null> {
+		const payload = await extractAmazonData(this.selectors, doc);
+		if (!payload) {
+			return null;
+		}
+		const amazonConfig = getInMemorySiteConfig("amazon_in");
+		if (!amazonConfig) {
+			return payload;
+		}
+		const url = new URL(doc.location?.href ?? window.location.href);
+		const ctx = resolveSubStoreContext(
+			amazonConfig,
+			url,
+			extractAmazonBreadcrumbs(doc),
+		);
+		return {
+			...payload,
+			platform: ctx.platform,
+			...(ctx.subStore
+				? { attributes: { ...payload.attributes, subStore: ctx.subStore } }
+				: {}),
+		};
 	}
 
-	inspectPdp(doc: Document): Promise<PdpInspectionResult> {
-		return inspectAmazonPage(this.selectors, doc);
+	async inspectPdp(doc: Document): Promise<PdpInspectionResult> {
+		const result = await inspectAmazonPage(this.selectors, doc);
+		if (result.status !== "ready") {
+			return result;
+		}
+		const amazonConfig = getInMemorySiteConfig("amazon_in");
+		if (!amazonConfig) {
+			return result;
+		}
+		const url = new URL(doc.location?.href ?? window.location.href);
+		const ctx = resolveSubStoreContext(
+			amazonConfig,
+			url,
+			extractAmazonBreadcrumbs(doc),
+		);
+		return {
+			status: "ready",
+			payload: {
+				...result.payload,
+				platform: ctx.platform,
+				...(ctx.subStore
+					? {
+							attributes: {
+								...result.payload.attributes,
+								subStore: ctx.subStore,
+							},
+						}
+					: {}),
+			},
+		};
+	}
+
+	private applyListingSubStore(item: ProductIngestItem | null): ProductIngestItem | null {
+		if (!item || typeof location === "undefined") {
+			return item;
+		}
+		const amazonConfig = getInMemorySiteConfig("amazon_in");
+		if (!amazonConfig) {
+			return item;
+		}
+		try {
+			const ctx = resolveSubStoreContext(amazonConfig, new URL(location.href));
+			if (!ctx.subStore) {
+				return item;
+			}
+			return {
+				...item,
+				attributes: { ...item.attributes, subStore: ctx.subStore },
+			};
+		} catch {
+			return item;
+		}
 	}
 
 	extractSearchCard(el: Element): ProductIngestItem | null {
-		return extractSearchCard(el, this.selectors.search);
+		return this.applyListingSubStore(extractSearchCard(el, this.selectors.search));
 	}
 
 	extractCarouselCard(el: Element): ProductIngestItem | null {
-		return extractCarouselCard(el, this.selectors.carousel);
+		return this.applyListingSubStore(extractCarouselCard(el, this.selectors.carousel));
 	}
 
 	findAnchorFallbackCards(root: ParentNode, capturedIds: Set<string>): Element[] {
@@ -166,7 +254,7 @@ export class AmazonInAdapter implements PlatformAdapter {
 	}
 
 	extractAnchorFallbackCard(el: Element): ProductIngestItem | null {
-		return extractAnchorFallbackCard(el);
+		return this.applyListingSubStore(extractAnchorFallbackCard(el));
 	}
 
 	getSnapshotScopeSelectors(pageType: "pdp" | "listing"): string[] {

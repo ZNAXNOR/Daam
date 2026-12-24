@@ -1,0 +1,21 @@
+{
+  "siteKey": "truemeds",
+  "version": 1,
+  "defaultPlatform": "truemeds",
+  "defaultVertical": "pharma",
+  "domains": ["www.truemeds.in", "truemeds.in"],
+  "privacyExcludePatterns": ["/cart", "/checkout", "/orders", "/prescriptions", "/login"],
+  "subStoreRules": [
+    {
+      "tag": "labs",
+      "pathPattern": "/(labs|lab-tests)(/|$)",
+      "platformOverride": "truemeds_labs",
+      "verticalOverride": "lab_test"
+    }
+  ],
+  "pdpChipAnchors": ["h1"],
+  "listingCardSelectors": [],
+  "priceSelectors": [],
+  "useJsonLd": true,
+  "mainWorldTap": null
+}

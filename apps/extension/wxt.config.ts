@@ -60,6 +60,8 @@ export default defineConfig({
 		host_permissions: [
 			`${apiOrigin}/*`,
 			...AMAZON_DOMAINS,
+			"*://business.amazon.in/*",
+			"*://www.flipkart.com/*",
 			"*://*.flipkart.com/*",
 			"https://raw.githubusercontent.com/*",
 			...(env.command === "serve"

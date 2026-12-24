@@ -1,0 +1,21 @@
+{
+  "siteKey": "pharmeasy",
+  "version": 1,
+  "defaultPlatform": "pharmeasy",
+  "defaultVertical": "pharma",
+  "domains": ["pharmeasy.in", "www.pharmeasy.in"],
+  "privacyExcludePatterns": ["/cart", "/checkout", "/orders", "/prescriptions", "/login"],
+  "subStoreRules": [
+    {
+      "tag": "labs",
+      "pathPattern": "/diagnostics(/|$)",
+      "platformOverride": "pharmeasy_labs",
+      "verticalOverride": "lab_test"
+    }
+  ],
+  "pdpChipAnchors": ["h1"],
+  "listingCardSelectors": [],
+  "priceSelectors": [],
+  "useJsonLd": true,
+  "mainWorldTap": null
+}

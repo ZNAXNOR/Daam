@@ -1,0 +1,64 @@
+{
+  "siteKey": "amazon_in",
+  "version": 1,
+  "defaultPlatform": "amazon_in",
+  "defaultVertical": "ecommerce",
+  "domains": ["www.amazon.in", "amazon.in", "business.amazon.in"],
+  "privacyExcludePatterns": [
+    "/gp/cart",
+    "/checkout",
+    "/your-orders",
+    "/ap/signin",
+    "/gp/css/order-history",
+    "/gp/buy",
+    "/gp/your-account"
+  ],
+  "subStoreRules": [
+    {
+      "tag": "business",
+      "hostPattern": "^business\\.amazon\\.in$",
+      "pathPattern": "/(business|b2b)(/|$)",
+      "platformOverride": "amazon_in",
+      "verticalOverride": "ecommerce"
+    },
+    {
+      "tag": "amazon_now",
+      "pathPattern": "/(amazon-?now|now/storefront|alm/storefront)",
+      "queryKey": "almBrandId",
+      "queryValuePattern": "(now|fresh|ctnow)",
+      "platformOverride": "amazon_now",
+      "verticalOverride": "quick_commerce"
+    },
+    {
+      "tag": "fresh",
+      "pathPattern": "/(fresh|alm/storefront)",
+      "platformOverride": "amazon_now",
+      "verticalOverride": "quick_commerce"
+    },
+    {
+      "tag": "books",
+      "pathPattern": "/(books|kindle-dbs|b/.*node=976389031)",
+      "breadcrumbKeywords": ["Books", "Kindle Store"],
+      "platformOverride": "amazon_in",
+      "verticalOverride": "ecommerce"
+    }
+  ],
+  "pdpChipAnchors": [
+    "#corePriceDisplay_desktop_feature_div",
+    "#corePrice_feature_div",
+    "#apex_desktop",
+    "#title"
+  ],
+  "listingCardSelectors": [
+    "[data-asin]:not([data-asin=\"\"])",
+    ".s-result-item[data-asin]",
+    "#gridItemRoot [data-asin]"
+  ],
+  "priceSelectors": [
+    ".a-price .a-offscreen",
+    ".a-price-whole",
+    "#priceblock_ourprice"
+  ],
+  "useJsonLd": true,
+  "mainWorldTap": null
+}

@@ -52,6 +52,17 @@ export function createIsolatedBridge(options: IsolatedBridgeOptions): IsolatedBr
 	};
 
 	window.addEventListener("message", handleMessage);
+	try {
+		window.postMessage(
+			{
+				channelToken: options.channelToken,
+				kind: "BRIDGE_READY",
+			},
+			window.location.origin,
+		);
+	} catch {
+		// Ignore postMessage failures in restricted contexts.
+	}
 
 	return {
 		dispose(): void {

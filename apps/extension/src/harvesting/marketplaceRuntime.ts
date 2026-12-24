@@ -331,11 +331,9 @@ function createBridgeController(
 			}
 			if (result.items && result.items.length > 0) {
 				void sendRuntimeMessage({
-					type: "BATCH_INGEST",
-					payload: {
-						platform: adapter.platform,
-						items: result.items.slice(0, 60),
-					},
+					type: "INGEST_BATCH",
+					platform: adapter.platform,
+					items: result.items.slice(0, 60),
 				}).catch(() => undefined);
 			}
 		});
