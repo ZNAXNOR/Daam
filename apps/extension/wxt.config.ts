@@ -63,6 +63,11 @@ export default defineConfig({
 			"*://business.amazon.in/*",
 			"*://www.flipkart.com/*",
 			"*://*.flipkart.com/*",
+			"*://*.zeptonow.com/*",
+			"*://*.zepto.com/*",
+			"*://www.swiggy.com/*",
+			"*://*.blinkit.com/*",
+			"*://*.bigbasket.com/*",
 			"https://raw.githubusercontent.com/*",
 			...(env.command === "serve"
 				? ["http://127.0.0.1/*", "http://localhost/*"]

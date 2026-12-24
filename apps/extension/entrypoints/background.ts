@@ -172,6 +172,11 @@ const PLATFORM_DOMAINS: Partial<Record<StorePlatform, string>> = {
 	amazon_au: "amazon.com.au",
 	flipkart: "flipkart.com",
 	flipkart_minutes: "flipkart.com",
+	zepto: "zeptonow.com",
+	instamart: "swiggy.com",
+	blinkit: "blinkit.com",
+	bigbasket: "bigbasket.com",
+	bbnow: "bigbasket.com",
 	truemeds_labs: "truemeds.in",
 	walmart: "walmart.com",
 	target: "target.com",
@@ -864,6 +869,24 @@ function platformForUrl(
 	if (isFlipkartHost(url.hostname)) {
 		return isFlipkartMinutesUrl(url) ? "flipkart_minutes" : "flipkart";
 	}
+	const lowerHost = url.hostname.toLowerCase();
+	if (
+		lowerHost === "zeptonow.com" ||
+		lowerHost.endsWith(".zeptonow.com") ||
+		lowerHost === "zepto.com" ||
+		lowerHost.endsWith(".zepto.com")
+	) {
+		return "zepto";
+	}
+	if (lowerHost === "swiggy.com" || lowerHost.endsWith(".swiggy.com")) {
+		return url.pathname.startsWith("/instamart") ? "instamart" : null;
+	}
+	if (lowerHost === "blinkit.com" || lowerHost.endsWith(".blinkit.com")) {
+		return "blinkit";
+	}
+	if (lowerHost === "bigbasket.com" || lowerHost.endsWith(".bigbasket.com")) {
+		return /\/(bbnow|now)(\/|$)/i.test(url.pathname) ? "bbnow" : "bigbasket";
+	}
 	for (const key of Object.keys(selectorGroups)) {
 		const parsedPlatform = StorePlatformSchema.safeParse(key);
 		if (!parsedPlatform.success) {
@@ -910,6 +933,37 @@ function classifyUrl(url: string, platform?: StorePlatform): PageDiagnostic {
 					? "A current price could not be read from this page."
 					: undefined,
 				domHints: isFlipkartPdp ? ["URL product path"] : [],
+			};
+		}
+		if (
+			platform === "zepto" ||
+			platform === "instamart" ||
+			platform === "blinkit" ||
+			platform === "bigbasket" ||
+			platform === "bbnow"
+		) {
+			const isQuickPdp =
+				(platform === "zepto" && /\/pn\/[^/]+\/pvid\/[a-z0-9_-]+/i.test(parsed.pathname)) ||
+				(platform === "instamart" && /^\/instamart\/item\/[a-z0-9_-]+/i.test(parsed.pathname)) ||
+				(platform === "blinkit" && /\/prn\/[^/]+\/prid\/[a-z0-9_-]+/i.test(parsed.pathname)) ||
+				((platform === "bigbasket" || platform === "bbnow") &&
+					/^\/pd\/[a-z0-9_-]+/i.test(parsed.pathname));
+			if (isQuickPdp) {
+				return {
+					state: "product_failed",
+					url,
+					hostname,
+					platform,
+					failureReason: "A current price could not be read from this page.",
+					domHints: ["URL product path"],
+				};
+			}
+			return {
+				state: "search",
+				url,
+				hostname,
+				platform,
+				domHints: [`${platform} listing URL`],
 			};
 		}
 		if ((platform === "amazon_in" || platform === "amazon_now") && isAmazonDiscoveryPage(parsed)) {

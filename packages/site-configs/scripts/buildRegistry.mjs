@@ -9,7 +9,14 @@ const rootDir = path.resolve(__dirname, "..");
 const sitesDir = path.join(rootDir, "sites");
 const registryPath = path.join(rootDir, "registry.json");
 
-const ENABLED_SITES = new Set(["amazon_in", "flipkart"]);
+const ENABLED_SITES = new Set([
+	"amazon_in",
+	"flipkart",
+	"zepto",
+	"instamart",
+	"blinkit",
+	"bigbasket",
+]);
 
 const siteFiles = fs
 	.readdirSync(sitesDir)

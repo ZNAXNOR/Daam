@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-24T05:00:51.963Z",
+  "generatedAt": "2026-12-24T05:07:58.635Z",
   "sites": {
     "amazon_in": {
       "enabled": true,
@@ -17,26 +17,26 @@
       ]
     },
     "bigbasket": {
-      "enabled": false,
+      "enabled": true,
       "domains": [
         "www.bigbasket.com",
         "bigbasket.com"
       ],
       "configPath": "sites/bigbasket.json",
-      "sha256": "cac9c74d5092eab4523c4ae5777db549dce8a53a96aeccd364cc78a087af90f9",
+      "sha256": "bc35007a4755d8c361dda95f48657081b96354fcf102ea9bcdfd9966cb7a3809",
       "platforms": [
         "bigbasket",
         "bbnow"
       ]
     },
     "blinkit": {
-      "enabled": false,
+      "enabled": true,
       "domains": [
         "blinkit.com",
         "www.blinkit.com"
       ],
       "configPath": "sites/blinkit.json",
-      "sha256": "704f939fd1020cc393f64a80343dbcaac37aeac6ec85b7e77475223ed7b59ef4",
+      "sha256": "f8f7485533f7453f7f87ff87be4aaddd8a8d9c57b87f248b6b2504f3e153e132",
       "platforms": [
         "blinkit"
       ]
@@ -55,13 +55,13 @@
       ]
     },
     "instamart": {
-      "enabled": false,
+      "enabled": true,
       "domains": [
         "www.swiggy.com",
         "swiggy.com"
       ],
       "configPath": "sites/instamart.json",
-      "sha256": "25bdbf2c58234ed4eb0453f94b58e3a1e0a39dc5a59e3361af7add3c654e7155",
+      "sha256": "b35b0aba93b63a60afa772188b3b46bba551c23e1802caade1e7da7add4f36b7",
       "platforms": [
         "instamart"
       ]
@@ -130,13 +130,15 @@
       ]
     },
     "zepto": {
-      "enabled": false,
+      "enabled": true,
       "domains": [
         "www.zeptonow.com",
-        "zeptonow.com"
+        "zeptonow.com",
+        "www.zepto.com",
+        "zepto.com"
       ],
       "configPath": "sites/zepto.json",
-      "sha256": "e50d55bcf6f893253deb672fcbfbcc913e10087df630816fb1b061c5945f59e8",
+      "sha256": "3002dc950e77e1ddedff9bb3746257181e634e283d93882cb418826277734702",
       "platforms": [
         "zepto"
       ]

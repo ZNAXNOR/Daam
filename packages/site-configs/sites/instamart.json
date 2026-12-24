@@ -4,11 +4,14 @@
   "defaultPlatform": "instamart",
   "defaultVertical": "quick_commerce",
   "domains": ["www.swiggy.com", "swiggy.com"],
-  "privacyExcludePatterns": ["/cart", "/checkout", "/my-account", "/orders", "/login"],
+  "privacyExcludePatterns": ["/cart", "/checkout", "/my-account", "/orders", "/address", "/wallet", "/login", "/payment"],
   "subStoreRules": [],
   "pdpChipAnchors": ["h1"],
-  "listingCardSelectors": ["[data-testid*=\"item\"]"],
-  "priceSelectors": [],
+  "listingCardSelectors": ["a[href*=\"/instamart/item/\"]", "[data-testid*=\"item-card\"]"],
+  "priceSelectors": ["[data-daam-price=\"1\"]", "a[href*=\"/instamart/item/\"]"],
   "useJsonLd": true,
-  "mainWorldTap": null
+  "mainWorldTap": {
+    "hydrationGlobals": ["___INITIAL_STATE__", "__NEXT_DATA__"],
+    "urlAllowPatterns": ["/api/instamart/search", "/api/instamart/home", "/api/instamart/category-listing", "/api/instamart/item/"]
+  }
 }
