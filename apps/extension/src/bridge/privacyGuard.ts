@@ -1,5 +1,5 @@
 export const GLOBAL_PRIVATE_PATH_PATTERNS: RegExp[] = [
-	/\/(cart|checkout|payment|pay|orders?|my-?orders?|account|profile|address|addresses|prescriptions?|reports?|patients?|bookings?|wallet|login|signin|auth|otp)\b/i,
+	/\/(cart|checkout|payment|pay|orders?|my-?orders?|account|profile|address|addresses|prescriptions?|reports?|patients?|bookings?|wallet|login|signin|auth|otp|consult|consultation|doctors?|health-?records?|lab-?reports?|my-?reports?|upload|rx-?upload|family|members?|appointments?|medical-?history|diagnostics-?orders?)\b/i,
 ];
 
 export function isPrivatePath(urlOrPath: string): boolean {

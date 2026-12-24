@@ -28,6 +28,7 @@ import {
 	SelfHealSnapshotRequestSchema,
 	StorePlatformSchema,
 } from "@daam/contracts";
+import { isPrivatePath } from "../src/bridge/privacyGuard";
 import {
 	BUNDLED_EXCLUSIONS as bundledExclusions,
 	EXCLUSIONS_CACHE_KEY,
@@ -177,7 +178,14 @@ const PLATFORM_DOMAINS: Partial<Record<StorePlatform, string>> = {
 	blinkit: "blinkit.com",
 	bigbasket: "bigbasket.com",
 	bbnow: "bigbasket.com",
+	tata_1mg: "1mg.com",
+	tata_1mg_labs: "1mg.com",
+	pharmeasy: "pharmeasy.in",
+	pharmeasy_labs: "pharmeasy.in",
+	truemeds: "truemeds.in",
 	truemeds_labs: "truemeds.in",
+	netmeds: "netmeds.com",
+	orange_health: "orangehealth.in",
 	walmart: "walmart.com",
 	target: "target.com",
 };
@@ -887,6 +895,27 @@ function platformForUrl(
 	if (lowerHost === "bigbasket.com" || lowerHost.endsWith(".bigbasket.com")) {
 		return /\/(bbnow|now)(\/|$)/i.test(url.pathname) ? "bbnow" : "bigbasket";
 	}
+	if (lowerHost === "1mg.com" || lowerHost.endsWith(".1mg.com")) {
+		return /^\/(labs|diagnostics|packages|tests)(\/|$)/i.test(url.pathname)
+			? "tata_1mg_labs"
+			: "tata_1mg";
+	}
+	if (lowerHost === "pharmeasy.in" || lowerHost.endsWith(".pharmeasy.in")) {
+		return /^\/diagnostics(\/|$)/i.test(url.pathname)
+			? "pharmeasy_labs"
+			: "pharmeasy";
+	}
+	if (lowerHost === "truemeds.in" || lowerHost.endsWith(".truemeds.in")) {
+		return /^\/(lab-tests?|diagnostics|health-packages)(\/|$)/i.test(url.pathname)
+			? "truemeds_labs"
+			: "truemeds";
+	}
+	if (lowerHost === "netmeds.com" || lowerHost.endsWith(".netmeds.com")) {
+		return "netmeds";
+	}
+	if (lowerHost === "orangehealth.in" || lowerHost.endsWith(".orangehealth.in")) {
+		return "orange_health";
+	}
 	for (const key of Object.keys(selectorGroups)) {
 		const parsedPlatform = StorePlatformSchema.safeParse(key);
 		if (!parsedPlatform.success) {
@@ -911,6 +940,15 @@ function classifyUrl(url: string, platform?: StorePlatform): PageDiagnostic {
 	})();
 	if (platform) {
 		const parsed = new URL(url);
+		if (isPrivatePath(parsed.pathname) || isPrivatePath(parsed.href)) {
+			return {
+				state: "excluded",
+				url,
+				hostname,
+				platform,
+				domHints: [],
+			};
+		}
 		if (platform === "flipkart" || platform === "flipkart_minutes") {
 			if (isFlipkartListingUrl(parsed)) {
 				return {
@@ -949,6 +987,43 @@ function classifyUrl(url: string, platform?: StorePlatform): PageDiagnostic {
 				((platform === "bigbasket" || platform === "bbnow") &&
 					/^\/pd\/[a-z0-9_-]+/i.test(parsed.pathname));
 			if (isQuickPdp) {
+				return {
+					state: "product_failed",
+					url,
+					hostname,
+					platform,
+					failureReason: "A current price could not be read from this page.",
+					domHints: ["URL product path"],
+				};
+			}
+			return {
+				state: "search",
+				url,
+				hostname,
+				platform,
+				domHints: [`${platform} listing URL`],
+			};
+		}
+		if (
+			platform === "tata_1mg" ||
+			platform === "tata_1mg_labs" ||
+			platform === "pharmeasy" ||
+			platform === "pharmeasy_labs" ||
+			platform === "truemeds" ||
+			platform === "truemeds_labs" ||
+			platform === "netmeds" ||
+			platform === "orange_health"
+		) {
+			const isPharmaPdp =
+				((platform === "tata_1mg" || platform === "tata_1mg_labs") &&
+					/-\d{4,12}$/.test(parsed.pathname)) ||
+				((platform === "pharmeasy" || platform === "pharmeasy_labs") &&
+					/-\d{4,12}$/.test(parsed.pathname)) ||
+				((platform === "truemeds" || platform === "truemeds_labs") &&
+					/^\/(medicine|otc|lab-tests?|health-packages)\/.+/i.test(parsed.pathname)) ||
+				(platform === "netmeds" && /^\/non-prescriptions\/[^/]+/i.test(parsed.pathname)) ||
+				(platform === "orange_health" && /^\/(tests|packages|lab-tests)\/[^/]+/i.test(parsed.pathname));
+			if (isPharmaPdp) {
 				return {
 					state: "product_failed",
 					url,

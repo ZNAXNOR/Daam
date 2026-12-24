@@ -4,18 +4,44 @@
   "defaultPlatform": "pharmeasy",
   "defaultVertical": "pharma",
   "domains": ["pharmeasy.in", "www.pharmeasy.in"],
-  "privacyExcludePatterns": ["/cart", "/checkout", "/orders", "/prescriptions", "/login"],
+  "privacyExcludePatterns": [
+    "/cart",
+    "/checkout",
+    "/orders",
+    "/prescriptions",
+    "/reports",
+    "/consult",
+    "/doctor",
+    "/health-records",
+    "/upload",
+    "/login"
+  ],
   "subStoreRules": [
     {
       "tag": "labs",
       "pathPattern": "/diagnostics(/|$)",
       "platformOverride": "pharmeasy_labs",
       "verticalOverride": "lab_test"
+    },
+    {
+      "tag": "rx",
+      "pathPattern": "/online-medicine-order(/|$)",
+      "platformOverride": "pharmeasy",
+      "verticalOverride": "pharma"
+    },
+    {
+      "tag": "otc",
+      "pathPattern": "/health-care(/|$)",
+      "platformOverride": "pharmeasy",
+      "verticalOverride": "pharma"
     }
   ],
   "pdpChipAnchors": ["h1"],
-  "listingCardSelectors": [],
-  "priceSelectors": [],
+  "listingCardSelectors": ["a[href*=\"/online-medicine-order/\"]", "a[href*=\"/health-care/\"]", "a[href*=\"/diagnostics/\"]"],
+  "priceSelectors": ["[data-daam-price=\"1\"]", "a[href*=\"/online-medicine-order/\"]"],
   "useJsonLd": true,
-  "mainWorldTap": null
+  "mainWorldTap": {
+    "hydrationGlobals": ["__NEXT_DATA__"],
+    "urlAllowPatterns": ["/api/search/", "/api/diagnostics/", "/api/productDetails/"]
+  }
 }

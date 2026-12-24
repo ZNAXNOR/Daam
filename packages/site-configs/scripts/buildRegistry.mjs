@@ -16,6 +16,11 @@ const ENABLED_SITES = new Set([
 	"instamart",
 	"blinkit",
 	"bigbasket",
+	"tata_1mg",
+	"pharmeasy",
+	"truemeds",
+	"netmeds",
+	"orange_health",
 ]);
 
 const siteFiles = fs

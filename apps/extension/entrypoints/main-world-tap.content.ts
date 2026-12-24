@@ -1,6 +1,5 @@
-import { BUNDLED_SITE_CONFIGS, BUNDLED_SITE_REGISTRY } from "@daam/site-configs";
 import { installMainWorldTap } from "../src/bridge/mainWorldTap";
-import { findSiteKeyForHostname } from "../src/config/siteRegistryLoader";
+import { findTapConfigForLocation } from "../src/bridge/tapConfigs";
 
 export default defineContentScript({
 	matches: [
@@ -15,31 +14,26 @@ export default defineContentScript({
 		"*://www.blinkit.com/*",
 		"*://www.bigbasket.com/*",
 		"*://bigbasket.com/*",
+		"*://*.1mg.com/*",
+		"*://*.pharmeasy.in/*",
+		"*://*.truemeds.in/*",
+		"*://*.netmeds.com/*",
+		"*://*.orangehealth.in/*",
 	],
 	world: "MAIN",
 	runAt: "document_start",
 	main() {
-		const siteKey = findSiteKeyForHostname(
+		const tapConfig = findTapConfigForLocation(
 			window.location.hostname,
-			BUNDLED_SITE_REGISTRY,
+			window.location.pathname,
 		);
-		if (!siteKey) {
-			return;
-		}
-		if (
-			siteKey === "instamart" &&
-			!window.location.pathname.startsWith("/instamart")
-		) {
-			return;
-		}
-		const tapConfig = BUNDLED_SITE_CONFIGS[siteKey]?.mainWorldTap;
 		if (!tapConfig) {
 			return;
 		}
 		installMainWorldTap({
-			channelToken: `daam-${siteKey}-bridge-v1`,
-			hydrationGlobals: tapConfig.hydrationGlobals,
-			urlAllowPatterns: tapConfig.urlAllowPatterns,
+			channelToken: tapConfig.channelToken,
+			hydrationGlobals: [...tapConfig.hydrationGlobals],
+			urlAllowPatterns: [...tapConfig.urlAllowPatterns],
 		});
 	},
 });

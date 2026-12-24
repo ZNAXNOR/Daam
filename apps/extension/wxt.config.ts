@@ -68,6 +68,11 @@ export default defineConfig({
 			"*://www.swiggy.com/*",
 			"*://*.blinkit.com/*",
 			"*://*.bigbasket.com/*",
+			"*://*.1mg.com/*",
+			"*://*.pharmeasy.in/*",
+			"*://*.truemeds.in/*",
+			"*://*.netmeds.com/*",
+			"*://*.orangehealth.in/*",
 			"https://raw.githubusercontent.com/*",
 			...(env.command === "serve"
 				? ["http://127.0.0.1/*", "http://localhost/*"]

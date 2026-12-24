@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-24T05:07:58.635Z",
+  "generatedAt": "2026-12-24T05:16:56.112Z",
   "sites": {
     "amazon_in": {
       "enabled": true,
@@ -67,63 +67,63 @@
       ]
     },
     "netmeds": {
-      "enabled": false,
+      "enabled": true,
       "domains": [
         "www.netmeds.com",
         "netmeds.com"
       ],
       "configPath": "sites/netmeds.json",
-      "sha256": "52323b1ca99b8c67703e179eee5fd223e949855c1dd58dfe5a779f3d176ac31c",
+      "sha256": "eb643924be9c71caa9c72dabd42fbd3fc7eaf7c356a31a91126ffe615426fb11",
       "platforms": [
         "netmeds"
       ]
     },
     "orange_health": {
-      "enabled": false,
+      "enabled": true,
       "domains": [
         "www.orangehealth.in",
         "orangehealth.in"
       ],
       "configPath": "sites/orange_health.json",
-      "sha256": "70c056fe589f035f17ed2bda80c06e344ad4f24c2d4d8cbd31603b7a03005de8",
+      "sha256": "ebc2a6cafa6a5447a32edff7f12e3f16e44376f101b1b051b00cb4df2fc93cae",
       "platforms": [
         "orange_health"
       ]
     },
     "pharmeasy": {
-      "enabled": false,
+      "enabled": true,
       "domains": [
         "pharmeasy.in",
         "www.pharmeasy.in"
       ],
       "configPath": "sites/pharmeasy.json",
-      "sha256": "bf6c35af6815bfd8ea804797f0ae99f13cd497a1740ee6264c15ce1ced64ace5",
+      "sha256": "0076022c9aff175674834689ab77ad616c1223606f341de240d3c6cb918371fc",
       "platforms": [
         "pharmeasy",
         "pharmeasy_labs"
       ]
     },
     "tata_1mg": {
-      "enabled": false,
+      "enabled": true,
       "domains": [
         "www.1mg.com",
         "1mg.com"
       ],
       "configPath": "sites/tata_1mg.json",
-      "sha256": "3ceed2ce89b058e0a5945853035c41592daffdbea34db328ee1f3b2c10643182",
+      "sha256": "47d4cce49c4f86547902a6b8499e7f5a5e6071c66aa69990fdaf0a56ed56e179",
       "platforms": [
         "tata_1mg",
         "tata_1mg_labs"
       ]
     },
     "truemeds": {
-      "enabled": false,
+      "enabled": true,
       "domains": [
         "www.truemeds.in",
         "truemeds.in"
       ],
       "configPath": "sites/truemeds.json",
-      "sha256": "f3ee7eac8a794091cbeea1ea1db81e3949be8981aebb29f1eb2e0c7d69ae59c8",
+      "sha256": "1e3a0cf4d2c776ca587e1448bcb525f1538819070f87b0ef6d72e6b9b74fd044",
       "platforms": [
         "truemeds",
         "truemeds_labs"

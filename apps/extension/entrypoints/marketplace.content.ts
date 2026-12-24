@@ -1,4 +1,4 @@
-import { BUNDLED_SITE_CONFIGS, BUNDLED_SITE_REGISTRY } from "@daam/site-configs";
+import { BUNDLED_SITE_REGISTRY } from "@daam/site-configs";
 import { AmazonInAdapter } from "../src/adapters/amazonIn";
 import {
 	BbNowAdapter,
@@ -12,9 +12,32 @@ import {
 	FlipkartMinutesAdapter,
 } from "../src/adapters/flipkart";
 import { InstamartAdapter } from "../src/adapters/instamart";
+import { isNetmedsHost, NetmedsAdapter } from "../src/adapters/netmeds";
+import {
+	isOrangeHealthHost,
+	OrangeHealthAdapter,
+} from "../src/adapters/orangeHealth";
+import {
+	isPharmEasyHost,
+	isPharmEasyLabUrl,
+	PharmEasyAdapter,
+	PharmEasyLabsAdapter,
+} from "../src/adapters/pharmeasy";
+import {
+	isTata1mgHost,
+	isTata1mgLabUrl,
+	Tata1mgAdapter,
+	Tata1mgLabsAdapter,
+} from "../src/adapters/tata1mg";
+import {
+	isTruemedsHost,
+	isTruemedsLabUrl,
+	TruemedsAdapter,
+	TruemedsLabsAdapter,
+} from "../src/adapters/truemeds";
 import { ZeptoAdapter } from "../src/adapters/zepto";
+import { findTapConfigForLocation } from "../src/bridge/tapConfigs";
 import { loadSelectors } from "../src/config/selectorLoader";
-import { findSiteKeyForHostname } from "../src/config/siteRegistryLoader";
 import {
 	isFlipkartHost,
 	isFlipkartMinutesUrl,
@@ -39,6 +62,11 @@ export default defineContentScript({
 		"*://www.blinkit.com/*",
 		"*://www.bigbasket.com/*",
 		"*://bigbasket.com/*",
+		"*://*.1mg.com/*",
+		"*://*.pharmeasy.in/*",
+		"*://*.truemeds.in/*",
+		"*://*.netmeds.com/*",
+		"*://*.orangehealth.in/*",
 	],
 	runAt: "document_idle",
 	async main() {
@@ -50,6 +78,14 @@ export default defineContentScript({
 		const blinkitAdapter = new BlinkitAdapter();
 		const bigBasketAdapter = new BigBasketAdapter();
 		const bbNowAdapter = new BbNowAdapter();
+		const tata1mgAdapter = new Tata1mgAdapter();
+		const tata1mgLabsAdapter = new Tata1mgLabsAdapter();
+		const pharmEasyAdapter = new PharmEasyAdapter();
+		const pharmEasyLabsAdapter = new PharmEasyLabsAdapter();
+		const truemedsAdapter = new TruemedsAdapter();
+		const truemedsLabsAdapter = new TruemedsLabsAdapter();
+		const netmedsAdapter = new NetmedsAdapter();
+		const orangeHealthAdapter = new OrangeHealthAdapter();
 
 		const resolveAdapterForUrl = (url: URL): PlatformAdapter | null => {
 			const host = url.hostname.toLowerCase();
@@ -79,14 +115,31 @@ export default defineContentScript({
 			if (isBigBasketHost(host)) {
 				return isBbNowUrl(url) ? bbNowAdapter : bigBasketAdapter;
 			}
+			if (isTata1mgHost(host)) {
+				return isTata1mgLabUrl(url) ? tata1mgLabsAdapter : tata1mgAdapter;
+			}
+			if (isPharmEasyHost(host)) {
+				return isPharmEasyLabUrl(url) ? pharmEasyLabsAdapter : pharmEasyAdapter;
+			}
+			if (isTruemedsHost(host)) {
+				return isTruemedsLabUrl(url) ? truemedsLabsAdapter : truemedsAdapter;
+			}
+			if (isNetmedsHost(host)) {
+				return netmedsAdapter;
+			}
+			if (isOrangeHealthHost(host)) {
+				return orangeHealthAdapter;
+			}
 			return null;
 		};
 
 		const currentUrl = new URL(window.location.href);
-		const siteKey = findSiteKeyForHostname(currentUrl.hostname, BUNDLED_SITE_REGISTRY);
-		const tapConfig = siteKey ? BUNDLED_SITE_CONFIGS[siteKey]?.mainWorldTap : null;
-		const bridgeChannelToken =
-			siteKey && tapConfig ? `daam-${siteKey}-bridge-v1` : undefined;
+		const tapConfig = findTapConfigForLocation(
+			currentUrl.hostname,
+			currentUrl.pathname,
+		);
+		const bridgeChannelToken = tapConfig?.channelToken;
+		void BUNDLED_SITE_REGISTRY;
 
 		await startMarketplaceRuntime(resolveAdapterForUrl, {
 			bridgeChannelToken,

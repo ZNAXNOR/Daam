@@ -4,18 +4,44 @@
   "defaultPlatform": "truemeds",
   "defaultVertical": "pharma",
   "domains": ["www.truemeds.in", "truemeds.in"],
-  "privacyExcludePatterns": ["/cart", "/checkout", "/orders", "/prescriptions", "/login"],
+  "privacyExcludePatterns": [
+    "/cart",
+    "/checkout",
+    "/orders",
+    "/prescriptions",
+    "/reports",
+    "/consult",
+    "/doctor",
+    "/health-records",
+    "/upload",
+    "/login"
+  ],
   "subStoreRules": [
     {
       "tag": "labs",
-      "pathPattern": "/(labs|lab-tests)(/|$)",
+      "pathPattern": "/(lab-tests?|diagnostics|health-packages)(/|$)",
       "platformOverride": "truemeds_labs",
       "verticalOverride": "lab_test"
+    },
+    {
+      "tag": "otc",
+      "pathPattern": "/otc(/|$)",
+      "platformOverride": "truemeds",
+      "verticalOverride": "pharma"
+    },
+    {
+      "tag": "rx",
+      "pathPattern": "/medicine(/|$)",
+      "platformOverride": "truemeds",
+      "verticalOverride": "pharma"
     }
   ],
   "pdpChipAnchors": ["h1"],
-  "listingCardSelectors": [],
-  "priceSelectors": [],
+  "listingCardSelectors": ["a[href*=\"/medicine/\"]", "a[href*=\"/otc/\"]", "a[href*=\"/lab-test\"]"],
+  "priceSelectors": ["[data-daam-price=\"1\"]", "a[href*=\"/medicine/\"]"],
   "useJsonLd": true,
-  "mainWorldTap": null
+  "mainWorldTap": {
+    "hydrationGlobals": ["__NEXT_DATA__"],
+    "urlAllowPatterns": ["/ProductService/", "/SearchService/", "/LabTestService/"]
+  }
 }
