@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-24T05:54:53.814Z",
+  "generatedAt": "2026-12-24T09:01:31.128Z",
   "sites": {
     "amazon_in": {
       "enabled": true,
@@ -10,7 +10,7 @@
         "business.amazon.in"
       ],
       "configPath": "sites/amazon_in.json",
-      "sha256": "2191fee2612607b8d7d0c75fb51fce742bfad2503ac27035e34c6b0c5ab59b1a",
+      "sha256": "9c06dc5df2fb9d53c05be2bb0299de3009fd0b3f2f26cf381067f6319eefd84e",
       "platforms": [
         "amazon_in",
         "amazon_now"
@@ -23,7 +23,7 @@
         "bigbasket.com"
       ],
       "configPath": "sites/bigbasket.json",
-      "sha256": "bc35007a4755d8c361dda95f48657081b96354fcf102ea9bcdfd9966cb7a3809",
+      "sha256": "8d32db4da4a615de1827cce2817bad1d9f48453adcc88475e9edc90a7d0bf38b",
       "platforms": [
         "bigbasket",
         "bbnow"
@@ -36,7 +36,7 @@
         "www.blinkit.com"
       ],
       "configPath": "sites/blinkit.json",
-      "sha256": "f8f7485533f7453f7f87ff87be4aaddd8a8d9c57b87f248b6b2504f3e153e132",
+      "sha256": "5c0be37810ef7dacb8bde132e472840e9ec627908a19b773b0355598d616ba9d",
       "platforms": [
         "blinkit"
       ]
@@ -48,7 +48,7 @@
         "flipkart.com"
       ],
       "configPath": "sites/flipkart.json",
-      "sha256": "65305d1c2abe3701da169d4a1e9d1b5ded502238ff807de4dba3fb390adbea18",
+      "sha256": "e7f328ff0fd67ac4ef10f4445a9955b40cddf65da6934ec5e46ab46a012f3949",
       "platforms": [
         "flipkart",
         "flipkart_minutes"
@@ -61,7 +61,7 @@
         "swiggy.com"
       ],
       "configPath": "sites/instamart.json",
-      "sha256": "b35b0aba93b63a60afa772188b3b46bba551c23e1802caade1e7da7add4f36b7",
+      "sha256": "c37db8ac849e5478ae4c66e2917c389b1467b2ccd0fee2240386ddb32d9e5199",
       "platforms": [
         "instamart"
       ]
@@ -138,7 +138,7 @@
         "zepto.com"
       ],
       "configPath": "sites/zepto.json",
-      "sha256": "3002dc950e77e1ddedff9bb3746257181e634e283d93882cb418826277734702",
+      "sha256": "37afbda245f25735639cff9713c55db2f1753d885c1ea313d4759bcacfebf286",
       "platforms": [
         "zepto"
       ]

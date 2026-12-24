@@ -11,6 +11,7 @@ import {
 	extractQuickCommerceCardFallback,
 	extractQuickCommercePdpFallback,
 	extractSafeLocationKey,
+	findLeafRupeePriceElement,
 	markCardPriceElement,
 	normalizePriceRupees,
 	parseQuickCommercePackAttributes,
@@ -28,7 +29,7 @@ const MAX_CACHE = 200;
 const LOCATION_SELECTORS = [
 	'[data-testid*="location"]',
 	'[data-testid*="address"]',
-	"header button",
+	'[aria-label*="location" i]',
 ];
 
 type UnknownRecord = Record<string, unknown>;
@@ -78,6 +79,7 @@ export class InstamartAdapter implements PlatformAdapter {
 	readonly vertical = "quick_commerce" as const;
 
 	private readonly cachedItems = new Map<string, ProductIngestItem>();
+	private readonly cachedItemsByTitle = new Map<string, ProductIngestItem>();
 	private readonly cachedPdps = new Map<string, ProductPayload>();
 
 	matchesUrl(url: URL): boolean {
@@ -120,11 +122,15 @@ export class InstamartAdapter implements PlatformAdapter {
 	}
 
 	getSearchCardSelectors(): string[] {
-		return ['a[href*="/instamart/item/"]', '[data-testid*="item-card"]'];
+		return [
+			'[data-testid="item-collection-card-full"]',
+			'[data-testid="item-collection-card"]',
+			'a[href*="/instamart/item/"]',
+		];
 	}
 
 	getCompiledCardSelector(): string {
-		return 'a[href*="/instamart/item/"], [data-testid*="item-card"]';
+		return '[data-testid="item-collection-card-full"], [data-testid="item-collection-card"], a[href*="/instamart/item/"]';
 	}
 
 	getCarouselSelectors(): CarouselSelectors | null {
@@ -135,19 +141,114 @@ export class InstamartAdapter implements PlatformAdapter {
 		return extractInstamartProductId(url);
 	}
 
+	private resolveCardContainer(el: Element): Element {
+		if (
+			el.matches('[data-testid="item-collection-card-full"]') &&
+			el.parentElement &&
+			el.parentElement.querySelectorAll('[data-testid="item-collection-card-full"]').length === 1
+		) {
+			return el.parentElement;
+		}
+		return el;
+	}
+
+	private findInstamartCardPriceElement(container: Element): HTMLElement | null {
+		const rupeeLeaf = findLeafRupeePriceElement(container);
+		if (rupeeLeaf) {
+			return rupeeLeaf;
+		}
+		const offerPrice = container.querySelector<HTMLElement>('[data-testid="item-offer-price"]');
+		if (offerPrice && normalizePriceRupees(offerPrice.textContent)) {
+			return offerPrice;
+		}
+		const leaves = container.querySelectorAll<HTMLElement>("div, span");
+		for (const leaf of leaves) {
+			if (leaf.children.length > 0) {
+				continue;
+			}
+			const text = leaf.textContent?.trim() ?? "";
+			if (!/^[1-9]\d{0,4}(?:\.\d{1,2})?$/.test(text)) {
+				continue;
+			}
+			// Skip ETA ("17 MINS") or pack-size containers
+			const parentText = leaf.parentElement?.textContent ?? "";
+			if (/\b(mins?|kg|g|ml|l|pcs)\b/i.test(parentText) && !leaf.closest('[data-testid="itemMRPPrice"]')) {
+				continue;
+			}
+			if (typeof window !== "undefined") {
+				const beforeContent = window.getComputedStyle(leaf, "::before").content;
+				if (beforeContent && beforeContent.includes("₹")) {
+					return leaf;
+				}
+			}
+			return leaf;
+		}
+		return null;
+	}
+
+	private extractCardTitle(container: Element): string | null {
+		const imgAlt = container.querySelector("img")?.getAttribute("alt")?.trim();
+		if (imgAlt && imgAlt.length >= 2) {
+			return imgAlt;
+		}
+		for (const candidate of container.querySelectorAll<HTMLElement>("div, span, h2, h3")) {
+			if (candidate.children.length > 0) {
+				continue;
+			}
+			const text = candidate.textContent?.trim() ?? "";
+			if (
+				text.length >= 4 &&
+				!/^\d+$/.test(text) &&
+				!/\bmins?\b/i.test(text) &&
+				!/^(bestseller|ad|add)$/i.test(text)
+			) {
+				return text;
+			}
+		}
+		return null;
+	}
+
 	extractCardProductId(el: Element): string | null {
-		const link = el.matches('a[href*="/instamart/item/"]')
-			? (el as HTMLAnchorElement)
-			: el.querySelector<HTMLAnchorElement>('a[href*="/instamart/item/"]');
+		const container = this.resolveCardContainer(el);
+		const link = container.matches('a[href*="/instamart/item/"]')
+			? (container as HTMLAnchorElement)
+			: container.querySelector<HTMLAnchorElement>('a[href*="/instamart/item/"]');
 		const href = link?.getAttribute("href") ?? "";
-		return extractInstamartIdFromHref(href);
+		const fromHref = extractInstamartIdFromHref(href);
+		if (fromHref) {
+			return fromHref;
+		}
+		const attrId =
+			el.getAttribute("data-item-id")?.trim() ??
+			el.getAttribute("data-id")?.trim() ??
+			el.getAttribute("id")?.trim();
+		if (attrId && /^[a-z0-9_-]{4,64}$/i.test(attrId)) {
+			return attrId;
+		}
+		const title = this.extractCardTitle(container);
+		if (title) {
+			const cached = this.cachedItemsByTitle.get(
+				title.toLowerCase().replace(/\s+/g, " ").trim(),
+			);
+			if (cached) {
+				return cached.productId;
+			}
+		}
+		return null;
 	}
 
 	extractPdp(doc: Document): ProductPayload | null {
 		const url = new URL(doc.location?.href ?? window.location.href);
 		const pid = extractInstamartProductId(url);
 		const cached = pid ? this.cachedPdps.get(pid) ?? null : null;
-		return extractQuickCommercePdpFallback(
+		const scope = doc.querySelector("main") ?? doc.body;
+		const offerPriceEl = doc.querySelector<HTMLElement>('[data-testid="item-offer-price"]');
+		const pdpPriceEl =
+			offerPriceEl ?? (scope ? findLeafRupeePriceElement(scope) : null);
+		if (pdpPriceEl && !pdpPriceEl.hasAttribute("data-daam-pdp-price")) {
+			pdpPriceEl.setAttribute("data-daam-pdp-price", "1");
+		}
+		const fallback = extractQuickCommercePdpFallback(
 			doc,
 			url,
 			this.platform,
@@ -155,6 +256,33 @@ export class InstamartAdapter implements PlatformAdapter {
 			cached,
 			this.getLocationKey(doc) ?? undefined,
 		);
+		if (fallback) {
+			return fallback;
+		}
+		if (!pid || !offerPriceEl) {
+			return null;
+		}
+		const dealPrice = normalizePriceRupees(
+			offerPriceEl.textContent ?? offerPriceEl.getAttribute("aria-label"),
+		);
+		const title = doc.querySelector("h1")?.textContent?.trim();
+		if (!dealPrice || !title) {
+			return null;
+		}
+		const attributes = parseQuickCommercePackAttributes(title);
+		const locationKey = this.getLocationKey(doc) ?? undefined;
+		return {
+			platform: this.platform,
+			productId: pid,
+			title,
+			dealPrice,
+			currency: "INR",
+			inStock: true,
+			...(attributes ? { attributes } : {}),
+			...(locationKey ? { locationKey } : {}),
+			extractionMethod: "dom_selector",
+			timestamp: Date.now(),
+		};
 	}
 
 	extractSearchCard(el: Element): ProductIngestItem | null {
@@ -162,15 +290,42 @@ export class InstamartAdapter implements PlatformAdapter {
 		if (!pid) {
 			return null;
 		}
-		markCardPriceElement(el);
-		return (
-			this.cachedItems.get(pid) ??
-			extractQuickCommerceCardFallback(
-				el,
-				'a[href*="/instamart/item/"]',
-				extractInstamartIdFromHref,
-			)
+		const container = this.resolveCardContainer(el);
+		const priceEl = this.findInstamartCardPriceElement(container);
+		if (priceEl && !priceEl.hasAttribute("data-daam-price")) {
+			priceEl.setAttribute("data-daam-price", "1");
+		}
+		const cached = this.cachedItems.get(pid);
+		if (cached) {
+			return cached;
+		}
+		const rupeeFallback = extractQuickCommerceCardFallback(
+			container,
+			'a[href*="/instamart/item/"]',
+			extractInstamartIdFromHref,
+			pid,
 		);
+		if (rupeeFallback) {
+			return rupeeFallback;
+		}
+		const dealPrice = priceEl ? normalizePriceRupees(priceEl.textContent) : null;
+		const title = this.extractCardTitle(container);
+		if (!dealPrice || !title) {
+			return null;
+		}
+		const attributes = parseQuickCommercePackAttributes(
+			`${title} ${container.textContent ?? ""}`,
+		);
+		return {
+			productId: pid,
+			title,
+			dealPrice,
+			currency: "INR",
+			inStock: true,
+			source: "search",
+			...(attributes ? { attributes } : {}),
+			timestamp: Date.now(),
+		};
 	}
 
 	extractCarouselCard(_el: Element): ProductIngestItem | null {
@@ -206,7 +361,7 @@ export class InstamartAdapter implements PlatformAdapter {
 	}
 
 	getPdpChipAnchorSelectors(): string[] {
-		return ["h1"];
+		return ['[data-daam-pdp-price="1"]', "h1"];
 	}
 
 	getPdpWatchRootSelectors(): string[] {
@@ -314,6 +469,10 @@ export class InstamartAdapter implements PlatformAdapter {
 						}
 					}
 					this.cachedItems.set(pid, item);
+					this.cachedItemsByTitle.set(
+						title.toLowerCase().replace(/\s+/g, " ").trim(),
+						item,
+					);
 				}
 			}
 
@@ -327,7 +486,15 @@ export class InstamartAdapter implements PlatformAdapter {
 		let pdp: ProductPayload | null = null;
 		try {
 			const parsedUrl = new URL(urlString, "https://www.swiggy.com");
-			const pdpId = extractInstamartProductId(parsedUrl);
+			const apiMatch = parsedUrl.pathname.match(
+				/^\/api\/instamart\/item\/(?:v\d+\/)?([a-z0-9_-]+)/i,
+			);
+			const windowPdpId =
+				typeof window !== "undefined"
+					? extractInstamartProductId(new URL(window.location.href))
+					: null;
+			const pdpId =
+				extractInstamartProductId(parsedUrl) ?? apiMatch?.[1] ?? windowPdpId;
 			const match = pdpId ? items.find((item) => item.productId === pdpId) : items[0];
 			if (pdpId && match && match.dealPrice && match.dealPrice > 0) {
 				const nextPdp: ProductPayload = {

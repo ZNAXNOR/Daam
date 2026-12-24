@@ -197,6 +197,9 @@ function commitMiniBadge(prepared: PreparedMiniBadge): void {
 
 	const { existingBadge, priceContainer, tone, symbol, tooltip } = prepared;
 	if (existingBadge) {
+		if (existingBadge.previousElementSibling !== priceContainer) {
+			priceContainer.insertAdjacentElement("afterend", existingBadge);
+		}
 		if (
 			existingBadge.dataset.tone === tone &&
 			existingBadge.dataset.daamTip === tooltip &&

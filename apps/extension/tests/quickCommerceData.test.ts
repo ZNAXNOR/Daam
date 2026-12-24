@@ -1,6 +1,7 @@
 import { LocationKeySchema } from "@daam/contracts";
 import { describe, expect, it } from "vitest";
 import {
+	extractQuickCommercePdpFallback,
 	extractSafeLocationKey,
 	normalizePriceRupees,
 	parseQuickCommercePackAttributes,
@@ -64,5 +65,61 @@ describe("quickCommerceData helpers", () => {
 			</header>
 		`;
 		expect(extractSafeLocationKey(document, ['[data-testid="location"]'])).toBeUndefined();
+
+		document.body.innerHTML = `
+			<header>
+				<button data-testid="location">Shop by Category</button>
+				<button data-testid="location">Login / Sign Up</button>
+				<button data-testid="location">Select Location</button>
+				<button data-testid="location">Deliver to</button>
+			</header>
+		`;
+		expect(extractSafeLocationKey(document, ['[data-testid="location"]'])).toBeUndefined();
+	});
+
+	it("extracts scoped MRP from strike-through price block and ignores unrelated page prices", () => {
+		document.body.innerHTML = `
+			<main>
+				<h1>Nandini Toned Fresh Milk</h1>
+				<div class="price-box">
+					<span data-daam-pdp-price="1">₹27</span>
+					<del>₹32</del>
+				</div>
+				<div class="cross-sell">
+					<span>Combo Pack</span>
+					<span>₹354</span>
+				</div>
+			</main>
+		`;
+		const pdpWithStrike = extractQuickCommercePdpFallback(
+			document,
+			new URL("https://www.zepto.com/pn/nandini/pvid/abc123"),
+			"zepto",
+			"abc123",
+		);
+		expect(pdpWithStrike?.dealPrice).toBe(27);
+		expect(pdpWithStrike?.mrp).toBe(32);
+
+		// Without strike-through or MRP label, unrelated ₹354 must NOT become mrp
+		document.body.innerHTML = `
+			<main>
+				<h1>Nandini Toned Fresh Milk</h1>
+				<div class="price-box">
+					<span data-daam-pdp-price="1">₹27</span>
+				</div>
+				<div class="cross-sell">
+					<span>Combo Pack</span>
+					<span>₹354</span>
+				</div>
+			</main>
+		`;
+		const pdpNoStrike = extractQuickCommercePdpFallback(
+			document,
+			new URL("https://www.zepto.com/pn/nandini/pvid/abc123"),
+			"zepto",
+			"abc123",
+		);
+		expect(pdpNoStrike?.dealPrice).toBe(27);
+		expect(pdpNoStrike?.mrp).toBeUndefined();
 	});
 });

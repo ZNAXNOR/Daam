@@ -73,6 +73,7 @@
 		"search": {
 			"card": [
 				"div[data-component-type=\"s-search-result\"][data-asin]",
+				".acsProductBlockV2[data-asin]",
 				"div.zg-grid-general-faceout",
 				"div.p13n-sc-uncoverable-faceout",
 				"div[data-testid=\"grid-deals-container\"] [data-asin]",

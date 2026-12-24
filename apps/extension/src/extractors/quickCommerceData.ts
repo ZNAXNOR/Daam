@@ -18,6 +18,8 @@ const RUPEE_LEAF_PATTERN = /^₹\s?([\d,]+(?:\.\d{1,2})?)$/;
 const RUPEE_INLINE_PATTERN = /₹\s?([\d,]+(?:\.\d{1,2})?)/;
 const STREET_PII_PATTERN =
 	/\b(flat|floor|flr|house|h\.?\s*no|plot|block|sector|phase|lane|road|rd|street|st|apt|apartment|tower|building|bldg|near|opp|opposite|behind)\b/i;
+const NAV_UI_NOISE_PATTERN =
+	/\b(shop|category|categories|login|sign|cart|basket|menu|offers|search|account|home|explore|deals|profile|orders|select\s+location|choose\s+location|enter\s+location|set\s+location|add\s+address|deliver\s+to)\b/i;
 
 function normalizePackUnit(rawUnit: string): ProductAttributes["unit"] | undefined {
 	const lower = rawUnit.toLowerCase();
@@ -176,11 +178,13 @@ export function extractSafeLocationKey(
 					return candidate;
 				}
 			}
-			if (STREET_PII_PATTERN.test(text) || /\d/.test(text)) {
+			const strippedText = text
+				.replace(/^(delivery\s+to|deliver\s+to|delivering\s+to|location)\s*:?\s*/i, "")
+				.trim();
+			if (!strippedText || STREET_PII_PATTERN.test(text) || NAV_UI_NOISE_PATTERN.test(strippedText) || /\d/.test(text)) {
 				continue;
 			}
-			const cleaned = text
-				.replace(/^(delivery\s+to|deliver\s+to|delivering\s+to|location)\s*:?\s*/i, "")
+			const cleaned = strippedText
 				.split(/[,\-|]/)[0]
 				?.trim()
 				.toLowerCase()
@@ -224,12 +228,13 @@ export function extractQuickCommerceCardFallback(
 	card: Element,
 	linkSelector: string,
 	extractIdFromHref: (href: string) => string | null,
+	explicitProductId?: string | null,
 ): ProductIngestItem | null {
 	const link = card.matches(linkSelector)
 		? (card as HTMLAnchorElement)
 		: card.querySelector<HTMLAnchorElement>(linkSelector);
 	const href = link?.getAttribute("href") ?? "";
-	const productId = extractIdFromHref(href);
+	const productId = explicitProductId ?? extractIdFromHref(href);
 	if (!productId) {
 		return null;
 	}
@@ -290,11 +295,13 @@ export function extractQuickCommercePdpFallback(
 	const ogTitle = doc
 		.querySelector<HTMLMetaElement>('meta[property="og:title"]')
 		?.content?.trim();
+	const docTitle = doc.title?.split("|")[0]?.trim();
 	const title =
 		cachedPdp?.title ??
 		jsonLd?.title ??
 		(h1Title && h1Title.length > 0 ? h1Title : null) ??
-		(ogTitle && ogTitle.length > 0 ? ogTitle : null);
+		(ogTitle && ogTitle.length > 0 ? ogTitle : null) ??
+		(docTitle && docTitle.length > 0 ? docTitle : null);
 	if (!title) {
 		return null;
 	}
@@ -303,22 +310,65 @@ export function extractQuickCommercePdpFallback(
 	let domMrp: number | null = null;
 	const scope = doc.querySelector("main") ?? doc.body;
 	if (scope) {
-		const prices: number[] = [];
-		for (const el of scope.querySelectorAll("div, span, p, strong")) {
-			if (el.children.length > 0) {
-				continue;
-			}
-			const match = (el.textContent?.trim() ?? "").match(RUPEE_LEAF_PATTERN);
-			const val = match?.[1] ? normalizePriceRupees(match[1]) : null;
-			if (val) {
-				prices.push(val);
-			}
-			if (prices.length >= 4) {
-				break;
+		let dealPriceEl: HTMLElement | null =
+			scope.querySelector<HTMLElement>('[data-daam-pdp-price="1"]');
+		if (dealPriceEl) {
+			const match = (dealPriceEl.textContent?.trim() ?? "").match(RUPEE_INLINE_PATTERN);
+			domDealPrice = match?.[1] ? normalizePriceRupees(match[1]) : null;
+		}
+		if (!domDealPrice) {
+			for (const el of scope.querySelectorAll<HTMLElement>("div, span, p, strong")) {
+				if (el.children.length > 0) {
+					continue;
+				}
+				const match = (el.textContent?.trim() ?? "").match(RUPEE_LEAF_PATTERN);
+				const val = match?.[1] ? normalizePriceRupees(match[1]) : null;
+				if (val) {
+					dealPriceEl = el;
+					domDealPrice = val;
+					break;
+				}
 			}
 		}
-		domDealPrice = prices[0] ?? null;
-		domMrp = prices.find((p) => domDealPrice !== null && p > domDealPrice) ?? null;
+
+		if (dealPriceEl && domDealPrice) {
+			// Walk up 2-3 ancestor levels from the matched deal price element and only
+			// accept struck-through or explicitly MRP-labeled nodes in the same price block.
+			let priceContainer: Element | null = dealPriceEl.parentElement;
+			for (let depth = 0; depth < 3 && priceContainer && priceContainer !== scope; depth += 1) {
+				const candidates = priceContainer.querySelectorAll<HTMLElement>(
+					"del, s, div, span, p, strong",
+				);
+				for (const candidate of candidates) {
+					if (candidate === dealPriceEl || candidate.children.length > 0) {
+						continue;
+					}
+					const text = candidate.textContent?.trim() ?? "";
+					const match = text.match(RUPEE_INLINE_PATTERN);
+					const val = match?.[1] ? normalizePriceRupees(match[1]) : null;
+					if (!val || val <= domDealPrice) {
+						continue;
+					}
+					const isMrpLabeled = /\bmrp\b/i.test(text) || /\bmrp\b/i.test(candidate.parentElement?.textContent ?? "");
+					const isStrikeTag = candidate.tagName === "DEL" || candidate.tagName === "S" || Boolean(candidate.closest("del, s"));
+					const isLineThrough =
+						typeof window !== "undefined" &&
+						window.getComputedStyle(candidate).textDecorationLine.includes("line-through");
+					if (!isStrikeTag && !isLineThrough && !isMrpLabeled) {
+						continue;
+					}
+					if (!isMrpLabeled && val > domDealPrice * 5) {
+						continue;
+					}
+					domMrp = val;
+					break;
+				}
+				if (domMrp !== null) {
+					break;
+				}
+				priceContainer = priceContainer.parentElement;
+			}
+		}
 	}
 
 	const dealPrice = cachedPdp?.dealPrice ?? jsonLd?.dealPrice ?? domDealPrice;

@@ -1,6 +1,6 @@
 {
   "siteKey": "zepto",
-  "version": 1,
+  "version": 2,
   "defaultPlatform": "zepto",
   "defaultVertical": "quick_commerce",
   "domains": ["www.zeptonow.com", "zeptonow.com", "www.zepto.com", "zepto.com"],
@@ -12,6 +12,14 @@
   "useJsonLd": true,
   "mainWorldTap": {
     "hydrationGlobals": ["__NEXT_DATA__"],
-    "urlAllowPatterns": ["/api/v3/search", "/api/v1/inventory/catalogue", "/api/v2/product"]
+    "urlAllowPatterns": [
+      "/search-federator-service/api/v1/search",
+      "/user-search-service/api/v3/search",
+      "/api/v3/search",
+      "/api/v1/inventory/catalogue",
+      "/api/v2/product",
+      "/product-service/api/",
+      "/catalog-service/api/"
+    ]
   }
 }

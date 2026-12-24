@@ -15,6 +15,7 @@ import {
 	extractQuickCommerceCardFallback,
 	extractQuickCommercePdpFallback,
 	extractSafeLocationKey,
+	findLeafRupeePriceElement,
 	markCardPriceElement,
 	normalizePriceRupees,
 	parseQuickCommercePackAttributes,
@@ -35,7 +36,9 @@ const BIGBASKET_PRIVACY_PATTERNS: RegExp[] = [
 const LOCATION_SELECTORS = [
 	'[data-testid*="location"]',
 	'[data-testid*="address"]',
-	"header button",
+	'[data-testid*="pincode"]',
+	'[aria-label*="location" i]',
+	'[aria-label*="deliver" i]',
 ];
 
 type UnknownRecord = Record<string, unknown>;
@@ -82,6 +85,28 @@ function extractBigBasketIdFromHref(href: string): string | null {
 	} catch {
 		return null;
 	}
+}
+
+function findBigBasketCardContainer(el: Element, productId: string): Element {
+	let current: Element | null = el;
+	for (let depth = 0; depth < 6 && current; depth += 1) {
+		const pdLinks = current.querySelectorAll('a[href*="/pd/"]');
+		const uniqueIds = new Set<string>();
+		for (const link of pdLinks) {
+			const id = extractBigBasketIdFromHref(link.getAttribute("href") ?? "");
+			if (id) {
+				uniqueIds.add(id);
+			}
+		}
+		if (uniqueIds.size > 1) {
+			break;
+		}
+		if (uniqueIds.has(productId) && findLeafRupeePriceElement(current)) {
+			return current;
+		}
+		current = current.parentElement;
+	}
+	return el;
 }
 
 abstract class BaseBigBasketAdapter implements PlatformAdapter {
@@ -158,6 +183,11 @@ abstract class BaseBigBasketAdapter implements PlatformAdapter {
 		const url = new URL(doc.location?.href ?? window.location.href);
 		const pid = extractBigBasketProductId(url);
 		const cached = pid ? this.cachedPdps.get(pid) ?? null : null;
+		const scope = doc.querySelector("main") ?? doc.body;
+		const pdpPriceEl = scope ? findLeafRupeePriceElement(scope) : null;
+		if (pdpPriceEl && !pdpPriceEl.hasAttribute("data-daam-pdp-price")) {
+			pdpPriceEl.setAttribute("data-daam-pdp-price", "1");
+		}
 		const payload = extractQuickCommercePdpFallback(
 			doc,
 			url,
@@ -179,10 +209,16 @@ abstract class BaseBigBasketAdapter implements PlatformAdapter {
 		if (!pid) {
 			return null;
 		}
-		markCardPriceElement(el);
+		const cardContainer = findBigBasketCardContainer(el, pid);
+		markCardPriceElement(cardContainer);
 		const item =
 			this.cachedItems.get(pid) ??
-			extractQuickCommerceCardFallback(el, 'a[href*="/pd/"]', extractBigBasketIdFromHref);
+			extractQuickCommerceCardFallback(
+				cardContainer,
+				'a[href*="/pd/"]',
+				extractBigBasketIdFromHref,
+				pid,
+			);
 		if (!item) {
 			return null;
 		}
@@ -224,11 +260,11 @@ abstract class BaseBigBasketAdapter implements PlatformAdapter {
 	}
 
 	getPdpChipAnchorSelectors(): string[] {
-		return ["h1"];
+		return ['[data-daam-pdp-price="1"]', "h1"];
 	}
 
 	getPdpWatchRootSelectors(): string[] {
-		return ["h1", "main"];
+		return ['[data-daam-pdp-price="1"]', "h1", "main"];
 	}
 
 	getLocationKey(doc: Document): string | null {

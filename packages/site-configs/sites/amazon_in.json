@@ -23,7 +23,7 @@
     },
     {
       "tag": "amazon_now",
-      "pathPattern": "/(amazon-?now|now/storefront|alm/storefront|tez/)",
+      "pathPattern": "/(amazon-?now|now/storefront|alm/storefront|tez/|stores/page/814B51BB-696A-470B-9A73-EB062329915B)",
       "queryKey": "almBrandId",
       "queryValuePattern": "(now|fresh|ctnow)",
       "platformOverride": "amazon_now",
@@ -52,6 +52,7 @@
   "listingCardSelectors": [
     "[data-asin]:not([data-asin=\"\"])",
     ".s-result-item[data-asin]",
+    ".acsProductBlockV2[data-asin]",
     "#gridItemRoot [data-asin]"
   ],
   "priceSelectors": [

@@ -1,6 +1,6 @@
 {
   "siteKey": "bigbasket",
-  "version": 1,
+  "version": 3,
   "defaultPlatform": "bigbasket",
   "defaultVertical": "quick_commerce",
   "domains": ["www.bigbasket.com", "bigbasket.com"],
@@ -13,7 +13,7 @@
       "verticalOverride": "quick_commerce"
     }
   ],
-  "pdpChipAnchors": ["h1"],
+  "pdpChipAnchors": ["[data-daam-pdp-price=\"1\"]", "h1"],
   "listingCardSelectors": ["a[href*=\"/pd/\"]"],
   "priceSelectors": ["[data-daam-price=\"1\"]", "a[href*=\"/pd/\"]"],
   "useJsonLd": true,

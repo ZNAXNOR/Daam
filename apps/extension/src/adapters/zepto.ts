@@ -11,6 +11,7 @@ import {
 	extractQuickCommerceCardFallback,
 	extractQuickCommercePdpFallback,
 	extractSafeLocationKey,
+	findLeafRupeePriceElement,
 	markCardPriceElement,
 	normalizePriceRupees,
 	parseQuickCommercePackAttributes,
@@ -29,7 +30,6 @@ const LOCATION_SELECTORS = [
 	'[data-testid*="address"]',
 	'[data-testid*="location"]',
 	'header button[aria-label*="location" i]',
-	"header button",
 ];
 
 type UnknownRecord = Record<string, unknown>;
@@ -159,6 +159,11 @@ export class ZeptoAdapter implements PlatformAdapter {
 		const url = new URL(doc.location?.href ?? window.location.href);
 		const pid = extractZeptoProductId(url);
 		const cached = pid ? this.cachedPdps.get(pid) ?? null : null;
+		const scope = doc.querySelector("main") ?? doc.body;
+		const pdpPriceEl = scope ? findLeafRupeePriceElement(scope) : null;
+		if (pdpPriceEl && !pdpPriceEl.hasAttribute("data-daam-pdp-price")) {
+			pdpPriceEl.setAttribute("data-daam-pdp-price", "1");
+		}
 		return extractQuickCommercePdpFallback(
 			doc,
 			url,
@@ -210,11 +215,11 @@ export class ZeptoAdapter implements PlatformAdapter {
 	}
 
 	getPdpChipAnchorSelectors(): string[] {
-		return ["h1"];
+		return ['[data-daam-pdp-price="1"]', "h1"];
 	}
 
 	getPdpWatchRootSelectors(): string[] {
-		return ["h1", "main"];
+		return ['[data-daam-pdp-price="1"]', "h1", "main"];
 	}
 
 	getLocationKey(doc: Document): string | null {
@@ -265,7 +270,13 @@ export class ZeptoAdapter implements PlatformAdapter {
 				asString(product?.name) ??
 				asString(variant?.name) ??
 				(variant ? asString(rec.name) : null);
+			const pricingData = isRecord(rec.pricingData) ? rec.pricingData : null;
+			const pricingEntityPrices = Array.isArray(pricingData?.pricingEntityPrices)
+				? pricingData.pricingEntityPrices.filter(isRecord)
+				: [];
 			const rawPrice =
+				rec.superSaverSellingPrice ??
+				pricingEntityPrices[0]?.discountedSellingPrice ??
 				rec.discountedSellingPrice ??
 				rec.sellingPrice ??
 				variant?.sellingPrice;
@@ -333,7 +344,11 @@ export class ZeptoAdapter implements PlatformAdapter {
 		let pdp: ProductPayload | null = null;
 		try {
 			const parsedUrl = new URL(urlString, "https://www.zeptonow.com");
-			const pdpId = extractZeptoProductId(parsedUrl);
+			const windowPdpId =
+				typeof window !== "undefined"
+					? extractZeptoProductId(new URL(window.location.href))
+					: null;
+			const pdpId = extractZeptoProductId(parsedUrl) ?? windowPdpId;
 			const match = pdpId ? items.find((item) => item.productId === pdpId) : items[0];
 			if (pdpId && match && match.dealPrice && match.dealPrice > 0) {
 				const nextPdp: ProductPayload = {

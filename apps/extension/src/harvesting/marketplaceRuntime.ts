@@ -79,8 +79,8 @@ export interface MarketplaceRuntimeOptions {
 }
 
 interface NavigationApiLike {
-	addEventListener(type: "navigate", listener: () => void): void;
-	removeEventListener(type: "navigate", listener: () => void): void;
+	addEventListener(type: "navigate" | "navigatesuccess", listener: () => void): void;
+	removeEventListener(type: "navigate" | "navigatesuccess", listener: () => void): void;
 }
 
 function getNavigationApi(): NavigationApiLike | null {
@@ -93,6 +93,67 @@ function getNavigationApi(): NavigationApiLike | null {
 		return nav;
 	}
 	return null;
+}
+
+export function mountChipHost(
+	anchor: Element,
+	host: HTMLElement,
+	platform?: StorePlatform,
+): void {
+	if (platform && platform.startsWith("amazon")) {
+		if (anchor.parentElement) {
+			anchor.parentElement.insertBefore(host, anchor);
+		} else {
+			anchor.append(host);
+		}
+		return;
+	}
+
+	const isHorizontalFlexRow = (el: Element | null): boolean => {
+		if (!el || typeof window === "undefined") {
+			return false;
+		}
+		const style = window.getComputedStyle(el);
+		const isFlex = style.display === "flex" || style.display === "inline-flex";
+		return (
+			isFlex &&
+			(style.flexDirection === "row" || style.flexDirection === "row-reverse")
+		);
+	};
+
+	const isInlineDisplay = (el: Element | null): boolean => {
+		if (!el || typeof window === "undefined") {
+			return false;
+		}
+		const display = window.getComputedStyle(el).display;
+		return display === "inline" || display === "inline-block";
+	};
+
+	const isPriceAnchor = anchor.matches('[data-daam-pdp-price="1"]');
+	if (isPriceAnchor || isHorizontalFlexRow(anchor.parentElement)) {
+		let rowChild: Element = anchor;
+		for (let depth = 0; depth < 6; depth += 1) {
+			const parent = rowChild.parentElement;
+			if (!parent || parent === document.body || parent.tagName === "MAIN") {
+				break;
+			}
+			if (isHorizontalFlexRow(parent) || isInlineDisplay(rowChild)) {
+				rowChild = parent;
+				continue;
+			}
+			break;
+		}
+		if (rowChild.parentElement) {
+			rowChild.insertAdjacentElement("afterend", host);
+			return;
+		}
+	}
+
+	if (anchor.parentElement) {
+		anchor.parentElement.insertBefore(host, anchor);
+	} else {
+		anchor.append(host);
+	}
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -243,6 +304,9 @@ async function readCachedIntelligence(
 	platform: StorePlatform,
 	productId: string,
 ): Promise<ProductIntelligenceResponse | null> {
+	if (typeof browser === "undefined" || !browser.storage?.session) {
+		return null;
+	}
 	const key = `daam:intel:${platform}:${productId}`;
 	try {
 		const cached: unknown = (await browser.storage.session.get(key))[key];
@@ -256,8 +320,8 @@ async function readCachedIntelligence(
 		) {
 			return cached.data;
 		}
-	} catch {
-		logger.dataFetchFailed();
+	} catch (err) {
+		console.debug("[Daam] Session intelligence cache read unavailable", err);
 	}
 	return null;
 }
@@ -267,6 +331,9 @@ function cacheIntelligence(
 	productId: string,
 	data: ProductIntelligenceResponse,
 ): void {
+	if (typeof browser === "undefined" || !browser.storage?.session) {
+		return;
+	}
 	void browser.storage.session
 		.set({
 			[`daam:intel:${platform}:${productId}`]: {
@@ -274,7 +341,9 @@ function cacheIntelligence(
 				expiresAt: Date.now() + INTELLIGENCE_CACHE_TTL_MS,
 			},
 		})
-		.catch(() => logger.dataFetchFailed());
+		.catch((err) => {
+			console.debug("[Daam] Session intelligence cache write unavailable", err);
+		});
 }
 
 function makeCachedPayload(
@@ -504,33 +573,44 @@ export async function startMarketplaceRuntime(
 
 			reportListingDiagnostic(diagnostic);
 
+			let spaTransitionTimer: ReturnType<typeof setTimeout> | null = null;
+
 			const handleListingNavigation = (): void => {
-				const currentUrl = location.href;
-				if (currentUrl === lastListingUrl) {
-					return;
+				if (spaTransitionTimer !== null) {
+					clearTimeout(spaTransitionTimer);
 				}
-				lastListingUrl = currentUrl;
-				diagnostic = makeListingDiagnostic();
-				if (!isListingUrl(currentUrl)) {
+				spaTransitionTimer = setTimeout(() => {
+					spaTransitionTimer = null;
+					const currentUrl = location.href;
+					if (currentUrl === lastListingUrl) {
+						return;
+					}
+					lastListingUrl = currentUrl;
+					diagnostic = makeListingDiagnostic();
+					if (!isListingUrl(currentUrl)) {
+						if (listingRescanTimer !== null) {
+							clearTimeout(listingRescanTimer);
+							listingRescanTimer = null;
+						}
+						cleanupListing();
+						void boot();
+						return;
+					}
+					reportListingDiagnostic(diagnostic);
 					if (listingRescanTimer !== null) {
 						clearTimeout(listingRescanTimer);
+					}
+					listingRescanTimer = setTimeout(() => {
 						listingRescanTimer = null;
-					}
-					return;
-				}
-				reportListingDiagnostic(diagnostic);
-				if (listingRescanTimer !== null) {
-					clearTimeout(listingRescanTimer);
-				}
-				listingRescanTimer = setTimeout(() => {
-					listingRescanTimer = null;
-					if (isListingUrl(location.href)) {
-						harvester.rescanSearch(true);
-					}
-				}, 250);
+						if (isListingUrl(location.href)) {
+							harvester.rescanSearch(true);
+						}
+					}, 250);
+				}, 0);
 			};
 
 			const navApi = getNavigationApi();
+			navApi?.addEventListener("navigatesuccess", handleListingNavigation);
 			navApi?.addEventListener("navigate", handleListingNavigation);
 			window.addEventListener("popstate", handleListingNavigation);
 			window.addEventListener("hashchange", handleListingNavigation);
@@ -589,10 +669,15 @@ export async function startMarketplaceRuntime(
 					return;
 				}
 				tornDown = true;
+				if (spaTransitionTimer !== null) {
+					clearTimeout(spaTransitionTimer);
+					spaTransitionTimer = null;
+				}
 				if (listingRescanTimer !== null) {
 					clearTimeout(listingRescanTimer);
 					listingRescanTimer = null;
 				}
+				navApi?.removeEventListener("navigatesuccess", handleListingNavigation);
 				navApi?.removeEventListener("navigate", handleListingNavigation);
 				window.removeEventListener("popstate", handleListingNavigation);
 				window.removeEventListener("hashchange", handleListingNavigation);
@@ -1267,11 +1352,7 @@ export async function startMarketplaceRuntime(
 			host.id = CHIP_HOST_ID;
 			host.dataset.daamUi = "true";
 			host.style.cssText = "display:block;width:fit-content;margin:6px 0;";
-			if (anchor.parentElement) {
-				anchor.parentElement.insertBefore(host, anchor);
-			} else {
-				anchor.append(host);
-			}
+			mountChipHost(anchor, host, initialAdapter.platform);
 		}
 		host.dataset.daamUi = "true";
 		host.style.display = "block";
@@ -1292,12 +1373,39 @@ export async function startMarketplaceRuntime(
 		});
 
 		let lastPdpUrl = location.href;
+		let pdpNavTimer: ReturnType<typeof setTimeout> | null = null;
 		const handlePdpNavigation = (): void => {
-			lastPdpUrl = location.href;
-			cancelHydrationRetry();
-			pdpAbortController.abort();
-			pdpAbortController = new AbortController();
-			void runExtraction(true);
+			if (pdpNavTimer !== null) {
+				clearTimeout(pdpNavTimer);
+			}
+			pdpNavTimer = setTimeout(() => {
+				pdpNavTimer = null;
+				const currentUrl = location.href;
+				if (currentUrl === lastPdpUrl) {
+					return;
+				}
+				lastPdpUrl = currentUrl;
+				try {
+					const parsedCurrent = new URL(currentUrl);
+					const nextAdapter = resolveAdapter(parsedCurrent);
+					if (
+						!nextAdapter ||
+						isPrivacyBlocked(parsedCurrent, nextAdapter, exclusions) ||
+						nextAdapter.classifyPage(parsedCurrent, document) !== "pdp"
+					) {
+						cleanupPdp();
+						void boot();
+						return;
+					}
+				} catch {
+					cleanupPdp();
+					return;
+				}
+				cancelHydrationRetry();
+				pdpAbortController.abort();
+				pdpAbortController = new AbortController();
+				void runExtraction(true);
+			}, 0);
 		};
 
 		const pageObserver = watchForChanges(() => {
@@ -1314,11 +1422,7 @@ export async function startMarketplaceRuntime(
 						}
 						return;
 					}
-					if (nextAnchor.parentElement) {
-						nextAnchor.parentElement.insertBefore(chipHost, nextAnchor);
-					} else {
-						nextAnchor.append(chipHost);
-					}
+					mountChipHost(nextAnchor, chipHost, initialAdapter.platform);
 					void runExtraction();
 				});
 				return;
@@ -1343,9 +1447,14 @@ export async function startMarketplaceRuntime(
 				return;
 			}
 			tornDown = true;
+			if (pdpNavTimer !== null) {
+				clearTimeout(pdpNavTimer);
+				pdpNavTimer = null;
+			}
 			cancelHydrationRetry();
 			pdpAbortController.abort();
 			pageObserver.disconnect();
+			navApi?.removeEventListener("navigatesuccess", handlePdpNavigation);
 			navApi?.removeEventListener("navigate", handlePdpNavigation);
 			window.removeEventListener("popstate", handlePdpNavigation);
 			window.removeEventListener("hashchange", handlePdpNavigation);
@@ -1358,9 +1467,12 @@ export async function startMarketplaceRuntime(
 			bridgeController.dispose();
 			chip?.destroy();
 			chip = null;
+			chipHost?.remove();
+			chipHost = null;
 			carouselHarvester.teardown();
 		};
 		activeCleanup = cleanupPdp;
+		navApi?.addEventListener("navigatesuccess", handlePdpNavigation);
 		navApi?.addEventListener("navigate", handlePdpNavigation);
 		window.addEventListener("popstate", handlePdpNavigation);
 		window.addEventListener("hashchange", handlePdpNavigation);

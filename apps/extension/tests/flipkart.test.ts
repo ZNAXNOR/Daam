@@ -284,8 +284,8 @@ describe("Flipkart & Flipkart Minutes extractors", () => {
 			),
 		).toBe("listing");
 		expect(flipkart.getPdpChipAnchorSelectors()).toEqual([
-			"h1",
 			"[data-daam-pdp-price='1']",
+			"h1",
 			"#container",
 			"main",
 		]);
@@ -306,5 +306,52 @@ describe("Flipkart & Flipkart Minutes extractors", () => {
 		expect(pdp?.dealPrice).toBe(1499);
 		expect(pdp?.mrp).toBe(4490);
 		expect(document.querySelector('[data-daam-pdp-price="1"]')).not.toBeNull();
+	});
+
+	it("prefers mypin from localStorage, extracts safe city loc- without street PII, and ignores footer pincodes", () => {
+		window.localStorage.removeItem("mypin");
+		document.body.innerHTML = `
+			<header>
+				<span>Flipkart</span>
+				<button aria-label="Deliver to">B-3 Type, Building no. 01, Sector 15, Vashi, Navi Mumbai, Maharashtra</button>
+			</header>
+			<footer>
+				<span>Registered Office: Bengaluru 560103</span>
+			</footer>
+		`;
+
+		const cityKey = getFlipkartLocationKey(document);
+		expect(cityKey).toBe("loc-navi-mumbai");
+		expect(LocationKeySchema.safeParse(cityKey).success).toBe(true);
+
+		window.localStorage.setItem("mypin", "400703");
+		try {
+			const pinKey = getFlipkartLocationKey(document);
+			expect(pinKey).toBe("pin-400703");
+			expect(LocationKeySchema.safeParse(pinKey).success).toBe(true);
+		} finally {
+			window.localStorage.removeItem("mypin");
+		}
+	});
+
+	it("ignores carousel prices before h1 when tagging [data-daam-pdp-price='1']", () => {
+		document.body.innerHTML = `
+			<div id="container">
+				<div>
+					<div><span>₹249</span></div>
+					<h1>Arctic Fox Pureview Mouse</h1>
+					<div><span>₹599</span></div>
+					<div><span>₹999</span></div>
+				</div>
+			</div>
+		`;
+		const pdp = extractFlipkartPdp(
+			document,
+			new URL("https://www.flipkart.com/arctic-fox/p/itmd28f?pid=ACCGVUZ"),
+			"flipkart",
+		);
+		expect(pdp?.dealPrice).toBe(599);
+		expect(pdp?.mrp).toBe(999);
+		expect(document.querySelector('[data-daam-pdp-price="1"]')?.textContent).toBe("₹599");
 	});
 });

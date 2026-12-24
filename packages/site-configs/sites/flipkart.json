@@ -32,8 +32,8 @@
       "verticalOverride": "ecommerce"
     }
   ],
-  "pdpChipAnchors": ["h1"],
-  "listingCardSelectors": ["[data-id]"],
+  "pdpChipAnchors": ["[data-daam-pdp-price='1']", "h1"],
+  "listingCardSelectors": ["[data-id]", "a[href*=\"/p/itm\"]"],
   "priceSelectors": ["[data-daam-price=\"1\"]", "a[href*=\"/p/\"]"],
   "useJsonLd": true,
   "mainWorldTap": {

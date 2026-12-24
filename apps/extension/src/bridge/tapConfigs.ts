@@ -21,9 +21,13 @@ export const STATIC_TAP_CONFIGS: readonly StaticTapConfig[] = [
 		channelToken: "daam-zepto-bridge-v1",
 		hydrationGlobals: ["__NEXT_DATA__"],
 		urlAllowPatterns: [
+			"/search-federator-service/api/v1/search",
+			"/user-search-service/api/v3/search",
 			"/api/v3/search",
 			"/api/v1/inventory/catalogue",
 			"/api/v2/product",
+			"/product-service/api/",
+			"/catalog-service/api/",
 		],
 	},
 	{

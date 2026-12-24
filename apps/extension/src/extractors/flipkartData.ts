@@ -4,6 +4,7 @@ import type {
 	ProductPayload,
 } from "@daam/contracts";
 import { extractPrimaryJsonLdProduct } from "./jsonLd";
+import { LocationKeySchema } from "@daam/contracts";
 
 export type FlipkartPlatform = "flipkart" | "flipkart_minutes";
 
@@ -589,6 +590,10 @@ function findDomPricesNearHeading(doc: Document): {
 			if (element.children.length > 2) {
 				continue;
 			}
+			// Ignore carousel/banner prices that appear before <h1> in document order.
+			if (h1 && !(h1.compareDocumentPosition(element) & Node.DOCUMENT_POSITION_FOLLOWING)) {
+				continue;
+			}
 			const text = element.textContent?.trim() ?? "";
 			const match = text.match(RUPEE_LEAF_PATTERN);
 			if (!match?.[1]) {
@@ -810,25 +815,100 @@ export function extractFlipkartCardFallback(
 	};
 }
 
+const SAFE_CITY_ALLOWLIST = [
+	"navi mumbai",
+	"new delhi",
+	"bengaluru",
+	"bangalore",
+	"hyderabad",
+	"ahmedabad",
+	"chandigarh",
+	"coimbatore",
+	"faridabad",
+	"ghaziabad",
+	"gurugram",
+	"guwahati",
+	"jabalpur",
+	"jalandhar",
+	"jamshedpur",
+	"jodhpur",
+	"kolkata",
+	"lucknow",
+	"ludhiana",
+	"madurai",
+	"mangalore",
+	"mumbai",
+	"mysuru",
+	"nagpur",
+	"nashik",
+	"noida",
+	"patna",
+	"pune",
+	"raipur",
+	"rajkot",
+	"ranchi",
+	"surat",
+	"thane",
+	"vadodara",
+	"varanasi",
+	"vijayawada",
+	"visakhapatnam",
+	"chennai",
+	"delhi",
+	"indore",
+	"jaipur",
+	"kanpur",
+	"kochi",
+	"kota",
+	"bhopal",
+	"amritsar",
+	"gurgaon",
+	"vashi",
+] as const;
+
 export function getFlipkartLocationKey(doc: Document): string | null {
+	try {
+		const mypin = window.localStorage?.getItem("mypin")?.trim();
+		if (mypin && /^[1-9]\d{5}$/.test(mypin)) {
+			return `pin-${mypin}`;
+		}
+	} catch {
+		// localStorage may be unavailable or restricted in sandboxed contexts
+	}
+
 	const candidates = doc.querySelectorAll(
 		'[data-testid*="pincode"], [data-testid*="location"], [aria-label*="Deliver"], header button, header span, nav button, nav span',
 	);
+	const headerDeliveryTexts: string[] = [];
 	for (const node of candidates) {
 		const text = node.textContent?.trim() ?? "";
-		if (text.length === 0 || text.length > 80) {
+		if (text.length === 0 || text.length > 160) {
 			continue;
 		}
-		if (
-			!/deliver|pincode|minutes|location/i.test(text) &&
-			!node.matches('[data-testid*="pincode"], [data-testid*="location"], [aria-label*="Deliver"]')
-		) {
+		const isExplicit = node.matches(
+			'[data-testid*="pincode"], [data-testid*="location"], [aria-label*="Deliver"]',
+		);
+		if (!isExplicit && !/deliver|pincode|minutes|location/i.test(text)) {
 			continue;
 		}
+		headerDeliveryTexts.push(text);
 		const match = text.match(PINCODE_PATTERN);
 		if (match?.[1]) {
 			// LocationKeySchema restricts locationKey to [a-z0-9_-]+ (no colons).
 			return `pin-${match[1]}`;
+		}
+	}
+
+	for (const text of headerDeliveryTexts) {
+		const lower = text.toLowerCase();
+		for (const city of SAFE_CITY_ALLOWLIST) {
+			const escaped = city.replace(/\s+/g, "\\s+");
+			if (new RegExp(`\\b${escaped}\\b`, "i").test(lower)) {
+				const candidate = `loc-${city.replace(/\s+/g, "-")}`;
+				if (LocationKeySchema.safeParse(candidate).success) {
+					return candidate;
+				}
+			}
 		}
 	}
 	return null;

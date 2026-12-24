@@ -11,6 +11,7 @@ import {
 	extractQuickCommerceCardFallback,
 	extractQuickCommercePdpFallback,
 	extractSafeLocationKey,
+	findLeafRupeePriceElement,
 	markCardPriceElement,
 	normalizePriceRupees,
 	parseQuickCommercePackAttributes,
@@ -28,7 +29,7 @@ const MAX_CACHE = 200;
 const LOCATION_SELECTORS = [
 	'[data-testid*="location"]',
 	'[data-testid*="address"]',
-	"header button",
+	'[aria-label*="location" i]',
 ];
 
 type UnknownRecord = Record<string, unknown>;
@@ -123,11 +124,11 @@ export class BlinkitAdapter implements PlatformAdapter {
 	}
 
 	getSearchCardSelectors(): string[] {
-		return ['a[href*="/prn/"][href*="/prid/"]', '[data-pf="reset"]'];
+		return ['[role="button"][data-pf="reset"][id]', 'a[href*="/prn/"][href*="/prid/"]'];
 	}
 
 	getCompiledCardSelector(): string {
-		return 'a[href*="/prn/"][href*="/prid/"], [data-pf="reset"]';
+		return '[role="button"][data-pf="reset"][id], a[href*="/prn/"][href*="/prid/"]';
 	}
 
 	getCarouselSelectors(): CarouselSelectors | null {
@@ -143,13 +144,28 @@ export class BlinkitAdapter implements PlatformAdapter {
 			? (el as HTMLAnchorElement)
 			: el.querySelector<HTMLAnchorElement>('a[href*="/prn/"]');
 		const href = link?.getAttribute("href") ?? "";
-		return extractBlinkitIdFromHref(href);
+		const fromHref = extractBlinkitIdFromHref(href);
+		if (fromHref) {
+			return fromHref;
+		}
+		const cardEl = el.matches('[role="button"][data-pf="reset"][id]')
+			? el
+			: el.closest('[role="button"][data-pf="reset"][id]');
+		const rawId = cardEl?.getAttribute("id")?.trim() ?? el.getAttribute("id")?.trim();
+		return rawId && /^\d+$/.test(rawId) ? rawId : null;
 	}
 
 	extractPdp(doc: Document): ProductPayload | null {
 		const url = new URL(doc.location?.href ?? window.location.href);
 		const pid = extractBlinkitProductId(url);
 		const cached = pid ? this.cachedPdps.get(pid) ?? null : null;
+		const scope = doc.querySelector("main") ?? doc.body;
+		const pdpPriceEl =
+			doc.querySelector<HTMLElement>("div.tw-text-300.tw-font-extrabold") ??
+			(scope ? findLeafRupeePriceElement(scope) : null);
+		if (pdpPriceEl && !pdpPriceEl.hasAttribute("data-daam-pdp-price")) {
+			pdpPriceEl.setAttribute("data-daam-pdp-price", "1");
+		}
 		return extractQuickCommercePdpFallback(
 			doc,
 			url,
@@ -168,7 +184,7 @@ export class BlinkitAdapter implements PlatformAdapter {
 		markCardPriceElement(el);
 		return (
 			this.cachedItems.get(pid) ??
-			extractQuickCommerceCardFallback(el, 'a[href*="/prn/"]', extractBlinkitIdFromHref)
+			extractQuickCommerceCardFallback(el, 'a[href*="/prn/"]', extractBlinkitIdFromHref, pid)
 		);
 	}
 
@@ -201,11 +217,11 @@ export class BlinkitAdapter implements PlatformAdapter {
 	}
 
 	getPdpChipAnchorSelectors(): string[] {
-		return ["h1"];
+		return ['[data-daam-pdp-price="1"]', "div.tw-text-300.tw-font-extrabold", "h1", "main"];
 	}
 
 	getPdpWatchRootSelectors(): string[] {
-		return ["h1", "main"];
+		return ['[data-daam-pdp-price="1"]', "main", "h1"];
 	}
 
 	getLocationKey(doc: Document): string | null {
@@ -308,7 +324,15 @@ export class BlinkitAdapter implements PlatformAdapter {
 		let pdp: ProductPayload | null = null;
 		try {
 			const parsedUrl = new URL(urlString, "https://blinkit.com");
-			const pdpId = extractBlinkitProductId(parsedUrl);
+			const apiMatch = parsedUrl.pathname.match(
+				/^\/v\d+\/layout\/product\/([a-z0-9_-]+)/i,
+			);
+			const windowPdpId =
+				typeof window !== "undefined"
+					? extractBlinkitProductId(new URL(window.location.href))
+					: null;
+			const pdpId =
+				extractBlinkitProductId(parsedUrl) ?? apiMatch?.[1] ?? windowPdpId;
 			const match = pdpId ? items.find((item) => item.productId === pdpId) : items[0];
 			if (pdpId && match && match.dealPrice && match.dealPrice > 0) {
 				const nextPdp: ProductPayload = {

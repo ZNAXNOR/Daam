@@ -921,6 +921,7 @@ export class BatchHarvester {
 							if (this.pendingItems.size > 0) {
 								this.debounceFlush();
 							}
+							this.scheduleBadgeUpdates();
 						},
 					},
 				)
@@ -1097,6 +1098,10 @@ export class BatchHarvester {
 		this.capturedAsins.add(item.productId);
 		this.addCardReference(item.productId, card.element);
 		this.pendingItems.set(item.productId, item);
+		const cachedVerdict = this.cachedVerdicts.get(item.productId);
+		if (cachedVerdict) {
+			this.badgeUpdates.set(item.productId, cachedVerdict);
+		}
 		return item;
 	}
 

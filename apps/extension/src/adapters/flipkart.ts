@@ -157,7 +157,7 @@ abstract class BaseFlipkartAdapter implements PlatformAdapter {
 	}
 
 	getPdpChipAnchorSelectors(): string[] {
-		return ["h1", "[data-daam-pdp-price='1']", "#container", "main"];
+		return ["[data-daam-pdp-price='1']", "h1", "#container", "main"];
 	}
 
 	getPdpWatchRootSelectors(): string[] {
