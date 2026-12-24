@@ -258,6 +258,8 @@ describe("Flipkart & Flipkart Minutes extractors", () => {
 		expect(flipkart.isExcluded(new URL("https://www.flipkart.com/viewcart"), exclusions)).toBe(true);
 		expect(flipkart.isExcluded(new URL("https://www.flipkart.com/checkout/init"), exclusions)).toBe(true);
 		expect(flipkart.isExcluded(new URL("https://www.flipkart.com/account/orders"), exclusions)).toBe(true);
+		expect(flipkart.isExcluded(new URL("https://www.flipkart.com/plus"), exclusions)).toBe(true);
+		expect(flipkart.isExcluded(new URL("https://www.flipkart.com/plus-size-shirt/p/itm123"), exclusions)).toBe(false);
 		expect(minutes.isExcluded(new URL("https://www.flipkart.com/login"), exclusions)).toBe(true);
 		expect(minutes.isExcluded(new URL("https://www.flipkart.com/pay"), exclusions)).toBe(true);
 		expect(
@@ -266,5 +268,43 @@ describe("Flipkart & Flipkart Minutes extractors", () => {
 				exclusions,
 			),
 		).toBe(false);
+	});
+
+	it("classifies storefront/category pages as listing and handles NBSP/decimal PDP prices", () => {
+		const flipkart = new FlipkartAdapter();
+		const minutes = new FlipkartMinutesAdapter();
+
+		expect(
+			flipkart.classifyPage(new URL("https://www.flipkart.com/mobiles-store"), document),
+		).toBe("listing");
+		expect(
+			minutes.classifyPage(
+				new URL("https://www.flipkart.com/flipkart-minutes-store?marketplace=HYPERLOCAL"),
+				document,
+			),
+		).toBe("listing");
+		expect(flipkart.getPdpChipAnchorSelectors()).toEqual([
+			"h1",
+			"[data-daam-pdp-price='1']",
+			"#container",
+			"main",
+		]);
+
+		document.body.innerHTML = `
+			<div id="container">
+				<h1>boAt Airdopes 141</h1>
+				<div><span>₹</span><span>\u00A01,499.00</span></div>
+				<div>₹\u00A04,490.00</div>
+			</div>
+		`;
+		const pdp = extractFlipkartPdp(
+			document,
+			new URL("https://www.flipkart.com/boat-airdopes/p/itm123?pid=ACC123"),
+			"flipkart",
+		);
+		expect(pdp).not.toBeNull();
+		expect(pdp?.dealPrice).toBe(1499);
+		expect(pdp?.mrp).toBe(4490);
+		expect(document.querySelector('[data-daam-pdp-price="1"]')).not.toBeNull();
 	});
 });

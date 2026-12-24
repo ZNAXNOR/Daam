@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "generatedAt": "2026-12-24T05:16:56.112Z",
+  "generatedAt": "2026-12-24T05:54:53.814Z",
   "sites": {
     "amazon_in": {
       "enabled": true,
@@ -10,7 +10,7 @@
         "business.amazon.in"
       ],
       "configPath": "sites/amazon_in.json",
-      "sha256": "823372df9df7192561a5d0b8cd51c0eade46a1ab03999a473dd1e8529bb37fef",
+      "sha256": "2191fee2612607b8d7d0c75fb51fce742bfad2503ac27035e34c6b0c5ab59b1a",
       "platforms": [
         "amazon_in",
         "amazon_now"
@@ -48,7 +48,7 @@
         "flipkart.com"
       ],
       "configPath": "sites/flipkart.json",
-      "sha256": "a6b0cd442bbfec0a0b9b2e480bae6fa019c8a1805ff6490794e9950cd9d35b1e",
+      "sha256": "65305d1c2abe3701da169d4a1e9d1b5ded502238ff807de4dba3fb390adbea18",
       "platforms": [
         "flipkart",
         "flipkart_minutes"

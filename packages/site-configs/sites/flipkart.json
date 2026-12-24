@@ -9,7 +9,7 @@
     "/checkout",
     "/account",
     "/orders",
-    "/plus",
+    "/plus/",
     "/travel",
     "/flights",
     "/login",
@@ -20,7 +20,7 @@
       "tag": "minutes",
       "queryKey": "marketplace",
       "queryValuePattern": "^HYPERLOCAL$",
-      "pathPattern": "/(flipkart-minutes|hyperlocal-)",
+      "pathPattern": "/(flipkart-minutes|flipkart-minutes-store|hyperlocal-)",
       "platformOverride": "flipkart_minutes",
       "verticalOverride": "quick_commerce"
     },

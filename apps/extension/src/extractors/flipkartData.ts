@@ -20,8 +20,8 @@ export interface FlipkartParsedPage {
 
 type UnknownRecord = Record<string, unknown>;
 
-const RUPEE_LEAF_PATTERN = /^₹\s?([\d,]+)$/;
-const RUPEE_INLINE_PATTERN = /₹\s?([\d,]+)/;
+const RUPEE_LEAF_PATTERN = /^₹[\s\u00A0]*([\d,]+(?:\.\d{1,2})?)$/;
+const RUPEE_INLINE_PATTERN = /₹[\s\u00A0]*([\d,]+(?:\.\d{1,2})?)/;
 const PINCODE_PATTERN = /\b([1-9]\d{5})\b/;
 const PACK_SIZE_PATTERN =
 	/\b(\d+(?:\.\d+)?)\s*(kg|g|gm|gms|grams?|ml|l|ltr|litres?|liters?|pcs|pc|pieces?|tabs?|tablets?|caps?|capsules?|strips?)\b/i;
@@ -125,15 +125,14 @@ export function isFlipkartListingUrl(url: URL): boolean {
 		return false;
 	}
 	const pathname = url.pathname.toLowerCase();
-	return (
-		pathname === "/" ||
-		/^\/search(?:\/|$)/.test(pathname) ||
-		/^\/[^/]+\/pr(?:\/|$)/.test(pathname) ||
-		pathname.includes("/flipkart-minutes") ||
-		pathname.includes("/hyperlocal") ||
-		pathname.startsWith("/offers-store") ||
-		pathname.startsWith("/grocery")
-	);
+	if (
+		/^\/(viewcart|checkout|account|orders|plus|travel|flights|login|supercoin)(\/|$)/i.test(
+			pathname,
+		)
+	) {
+		return false;
+	}
+	return true;
 }
 
 export function resolveFlipkartImageUrl(raw: unknown): string | null {
@@ -584,9 +583,10 @@ function findDomPricesNearHeading(doc: Document): {
 
 	for (const scope of scopes) {
 		const prices: number[] = [];
+		let dealPriceElement: Element | null = null;
 		const elements = scope.querySelectorAll("div, span");
 		for (const element of elements) {
-			if (element.children.length > 0) {
+			if (element.children.length > 2) {
 				continue;
 			}
 			const text = element.textContent?.trim() ?? "";
@@ -596,6 +596,9 @@ function findDomPricesNearHeading(doc: Document): {
 			}
 			const val = parsePositiveInt(match[1]);
 			if (val) {
+				if (prices.length === 0) {
+					dealPriceElement = element;
+				}
 				prices.push(val);
 			}
 			if (prices.length >= 4) {
@@ -603,6 +606,9 @@ function findDomPricesNearHeading(doc: Document): {
 			}
 		}
 		if (prices.length > 0) {
+			if (dealPriceElement && !dealPriceElement.hasAttribute("data-daam-pdp-price")) {
+				dealPriceElement.setAttribute("data-daam-pdp-price", "1");
+			}
 			const dealPrice = prices[0] ?? null;
 			const mrp = prices.find((candidate) => dealPrice !== null && candidate > dealPrice) ?? null;
 			return { dealPrice, mrp };
@@ -707,7 +713,7 @@ export function extractFlipkartCardId(el: Element): string | null {
 export function findFlipkartCardPriceElement(card: Element): HTMLElement | null {
 	const leaves = card.querySelectorAll<HTMLElement>("div, span");
 	for (const leaf of leaves) {
-		if (leaf.children.length > 0) {
+		if (leaf.children.length > 2) {
 			continue;
 		}
 		const text = leaf.textContent?.trim() ?? "";

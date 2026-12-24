@@ -33,7 +33,7 @@ import { DEFAULT_PII_BLOCKLIST_SELECTORS } from "../utils/domPruner";
 const MAX_ADAPTER_CACHE_ITEMS = 200;
 
 const FLIPKART_PRIVACY_PATTERNS: RegExp[] = [
-	/\/(viewcart|checkout|account|orders|plus|travel|flights|login|supercoin)\b/i,
+	/^\/(viewcart|checkout|account|orders|plus|travel|flights|login|supercoin)(\/|$)/i,
 ];
 
 function setBounded<K, V>(map: Map<K, V>, key: K, value: V, max = MAX_ADAPTER_CACHE_ITEMS): void {
@@ -157,7 +157,7 @@ abstract class BaseFlipkartAdapter implements PlatformAdapter {
 	}
 
 	getPdpChipAnchorSelectors(): string[] {
-		return ["h1"];
+		return ["h1", "[data-daam-pdp-price='1']", "#container", "main"];
 	}
 
 	getPdpWatchRootSelectors(): string[] {

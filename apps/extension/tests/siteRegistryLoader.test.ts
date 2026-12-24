@@ -84,6 +84,17 @@ describe("siteRegistryLoader & sub-store resolution", () => {
 			vertical: "quick_commerce",
 			subStore: "fresh",
 		});
+
+		expect(
+			resolveSubStoreContext(
+				amazon,
+				new URL("https://www.amazon.in/tez/browse/search?qcbrand=qqfsWw9RkO&searchKeyword=milk"),
+			),
+		).toEqual({
+			platform: "amazon_now",
+			vertical: "quick_commerce",
+			subStore: "amazon_now",
+		});
 	});
 
 	it("resolves Flipkart retail, minutes, and books sub-store contexts", () => {
