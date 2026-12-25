@@ -28,26 +28,95 @@ function sanitizeCallbackUrl(raw: string | null): string {
 	return trimmed;
 }
 
+function formatOAuthError(code: string | null): string | null {
+	if (!code) return null;
+	const normalized = code.trim().toLowerCase();
+	if (!normalized) return null;
+	if (normalized === "access_denied") {
+		return "Google sign-in was cancelled. You can try again or use email.";
+	}
+	return "Google sign-in could not be completed. Please try again.";
+}
+
+function GoogleMark() {
+	return (
+		<svg className="size-4 shrink-0" viewBox="0 0 24 24" aria-hidden="true">
+			<path
+				fill="#4285F4"
+				d="M23.49 12.27c0-.79-.07-1.54-.2-2.27H12v4.3h6.44a5.5 5.5 0 0 1-2.39 3.61v3h3.87c2.26-2.08 3.57-5.15 3.57-8.64Z"
+			/>
+			<path
+				fill="#34A853"
+				d="M12 24c3.24 0 5.95-1.07 7.93-2.91l-3.87-3c-1.07.72-2.44 1.15-4.06 1.15-3.12 0-5.77-2.11-6.72-4.96H1.28v3.11A11.99 11.99 0 0 0 12 24Z"
+			/>
+			<path
+				fill="#FBBC05"
+				d="M5.28 14.28A7.2 7.2 0 0 1 4.9 12c0-.79.14-1.56.38-2.28V6.61H1.28A11.99 11.99 0 0 0 0 12c0 1.94.46 3.77 1.28 5.39l4-3.11Z"
+			/>
+			<path
+				fill="#EA4335"
+				d="M12 4.76c1.76 0 3.34.61 4.58 1.8l3.44-3.44C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.69 1.28 6.61l4 3.11c.95-2.85 3.6-4.96 6.72-4.96Z"
+			/>
+		</svg>
+	);
+}
+
 export function AuthForm({ mode }: AuthFormProps) {
 	const router = useRouter();
 	const searchParams = useSearchParams();
 	const callbackUrl = sanitizeCallbackUrl(searchParams.get("callbackUrl"));
+	const oauthErrorParam = searchParams.get("error");
 
 	const { data: session, isPending: isSessionPending } = authClient.useSession();
 
 	const [name, setName] = useState("");
 	const [email, setEmail] = useState("");
 	const [password, setPassword] = useState("");
-	const [error, setError] = useState<string | null>(null);
+	const [error, setError] = useState<string | null>(() => formatOAuthError(oauthErrorParam));
 	const [isSubmitting, setIsSubmitting] = useState(false);
+	const [isGoogleSubmitting, setIsGoogleSubmitting] = useState(false);
 
 	const isSignUp = mode === "sign-up";
+	const isBusy = isSubmitting || isGoogleSubmitting;
+
+	useEffect(() => {
+		const mapped = formatOAuthError(oauthErrorParam);
+		if (mapped) {
+			setError(mapped);
+		}
+	}, [oauthErrorParam]);
 
 	useEffect(() => {
 		if (!isSessionPending && session?.user) {
 			router.replace(callbackUrl);
 		}
 	}, [isSessionPending, session, router, callbackUrl]);
+
+	const handleGoogleSignIn = async () => {
+		setError(null);
+		setIsGoogleSubmitting(true);
+		try {
+			const result = await authClient.signIn.social({
+				provider: "google",
+				callbackURL: callbackUrl,
+				errorCallbackURL: isSignUp ? "/auth/sign-up" : "/auth/sign-in",
+			});
+
+			if (result?.error) {
+				setError(
+					result.error.message || "Could not sign in with Google. Please try again.",
+				);
+				setIsGoogleSubmitting(false);
+			}
+		} catch (err) {
+			setError(
+				err instanceof Error
+					? err.message
+					: "Could not sign in with Google. Please try again.",
+			);
+			setIsGoogleSubmitting(false);
+		}
+	};
 
 	const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
 		e.preventDefault();
@@ -122,11 +191,29 @@ export function AuthForm({ mode }: AuthFormProps) {
 					<CardDescription>
 						{isSignUp
 							? "Join Daam to keep your preferences synced across sessions."
-							: "Sign in with your email and password to continue."}
+							: "Sign in with Google or your email and password to continue."}
 					</CardDescription>
 				</CardHeader>
 
 				<CardContent>
+					<Button
+						type="button"
+						variant="outline"
+						size="lg"
+						onClick={() => void handleGoogleSignIn()}
+						disabled={isBusy || isSessionPending}
+						className="w-full"
+					>
+						<GoogleMark />
+						<span>{isGoogleSubmitting ? "Redirecting to Google…" : "Continue with Google"}</span>
+					</Button>
+
+					<div className="my-5 flex items-center gap-3">
+						<div className="h-px flex-1 bg-hairline" />
+						<span className="text-xs font-medium text-ink-muted">or continue with email</span>
+						<div className="h-px flex-1 bg-hairline" />
+					</div>
+
 					<form onSubmit={handleSubmit} className="flex flex-col gap-4" noValidate>
 						{isSignUp && (
 							<div className="flex flex-col gap-1.5">
@@ -143,7 +230,7 @@ export function AuthForm({ mode }: AuthFormProps) {
 									onChange={(e) => setName(e.target.value)}
 									autoComplete="name"
 									placeholder="Your name"
-									disabled={isSubmitting}
+									disabled={isBusy}
 									required
 								/>
 							</div>
@@ -163,7 +250,7 @@ export function AuthForm({ mode }: AuthFormProps) {
 								onChange={(e) => setEmail(e.target.value)}
 								autoComplete="email"
 								placeholder="you@example.com"
-								disabled={isSubmitting}
+								disabled={isBusy}
 								required
 							/>
 						</div>
@@ -183,7 +270,7 @@ export function AuthForm({ mode }: AuthFormProps) {
 								autoComplete={isSignUp ? "new-password" : "current-password"}
 								placeholder={isSignUp ? "At least 8 characters" : "Enter your password"}
 								minLength={8}
-								disabled={isSubmitting}
+								disabled={isBusy}
 								required
 							/>
 						</div>
@@ -200,7 +287,7 @@ export function AuthForm({ mode }: AuthFormProps) {
 						<Button
 							type="submit"
 							size="lg"
-							disabled={isSubmitting || isSessionPending}
+							disabled={isBusy || isSessionPending}
 							className="mt-1 w-full"
 						>
 							{isSubmitting

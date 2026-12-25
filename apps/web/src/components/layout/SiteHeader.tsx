@@ -22,6 +22,24 @@ import {
 
 type ThemeMode = "light" | "dark";
 
+function AccountAvatar({ imageUrl, alt }: { imageUrl?: string | null; alt: string }) {
+	const [imgFailed, setImgFailed] = useState(false);
+
+	if (imageUrl && !imgFailed) {
+		return (
+			<img
+				src={imageUrl}
+				alt={alt}
+				referrerPolicy="no-referrer"
+				onError={() => setImgFailed(true)}
+				className="size-5 rounded-full object-cover shrink-0 ring-1 ring-hairline"
+			/>
+		);
+	}
+
+	return <User className="size-3.5 shrink-0" aria-hidden="true" />;
+}
+
 export function SiteHeader() {
 	const pathname = usePathname();
 	const router = useRouter();
@@ -154,7 +172,11 @@ export function SiteHeader() {
 										accountOpen ? "active-glass-box" : ""
 									}`}
 								>
-									<User className="size-3.5 shrink-0" aria-hidden="true" />
+									<AccountAvatar
+										key={user.image ?? user.id}
+										imageUrl={user.image}
+										alt={displayName}
+									/>
 									<span className="truncate">{displayName}</span>
 									<ChevronDown className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
 								</button>
@@ -177,16 +199,27 @@ export function SiteHeader() {
 												{user.email}
 											</p>
 										</div>
-										<button
-											type="button"
-											role="menuitem"
-											onClick={() => void handleSignOut()}
-											disabled={isSigningOut}
-											className="mt-1.5 w-full h-[36px] px-3 rounded-full flex items-center gap-2 text-[12.5px] font-medium ink-primary hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer disabled:opacity-50"
-										>
-											<LogOut className="size-3.5 shrink-0" aria-hidden="true" />
-											<span>{isSigningOut ? "Signing out…" : "Sign out"}</span>
-										</button>
+										<div className="mt-1.5 flex flex-col gap-0.5">
+											<Link
+												href="/profile"
+												role="menuitem"
+												onClick={() => setAccountOpen(false)}
+												className="w-full h-[36px] px-3 rounded-full flex items-center gap-2 text-[12.5px] font-medium ink-primary hover:bg-black/5 dark:hover:bg-white/10 transition no-underline"
+											>
+												<User className="size-3.5 shrink-0" aria-hidden="true" />
+												<span>Profile</span>
+											</Link>
+											<button
+												type="button"
+												role="menuitem"
+												onClick={() => void handleSignOut()}
+												disabled={isSigningOut}
+												className="w-full h-[36px] px-3 rounded-full flex items-center gap-2 text-[12.5px] font-medium ink-primary hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer disabled:opacity-50"
+											>
+												<LogOut className="size-3.5 shrink-0" aria-hidden="true" />
+												<span>{isSigningOut ? "Signing out…" : "Sign out"}</span>
+											</button>
+										</div>
 									</div>
 								)}
 							</div>
@@ -272,14 +305,29 @@ export function SiteHeader() {
 										<div className="daam-shimmer mt-1 h-10 w-full rounded-full" />
 									) : user ? (
 										<div className="mt-2 rounded-2xl border border-hairline bg-surface-subtle/60 p-3 flex flex-col gap-2">
-											<div className="px-1">
-												<p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-													Signed in as
-												</p>
-												<p className="text-xs font-medium text-ink truncate mt-0.5">
-													{user.email}
-												</p>
+											<div className="flex items-center gap-2.5 px-1">
+												<AccountAvatar
+													key={user.image ?? user.id}
+													imageUrl={user.image}
+													alt={displayName}
+												/>
+												<div className="min-w-0">
+													<p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+														Signed in as
+													</p>
+													<p className="text-xs font-medium text-ink truncate mt-0.5">
+														{user.email}
+													</p>
+												</div>
 											</div>
+											<Link
+												href="/profile"
+												onClick={() => setMobileOpen(false)}
+												className="btn-light-pill h-9 px-3.5 text-xs justify-center no-underline"
+											>
+												<User className="size-3.5" aria-hidden="true" />
+												<span>Profile</span>
+											</Link>
 											<button
 												type="button"
 												onClick={() => void handleSignOut()}
