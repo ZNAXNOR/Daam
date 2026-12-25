@@ -6,6 +6,7 @@ import { getPublicProfile, type PublicProfile } from '@/lib/api';
 import { DAAM_ACCENT_PALETTE } from '@/lib/config';
 import { buildProfilePassUrl, buildRoundedQrSvg } from '@/lib/qr';
 import { useDaam } from '@/context/DaamContext';
+import { ProfileAvatar } from './ProfileAvatar';
 
 interface PublicProfileCardProps {
   rawHandle: string;
@@ -102,20 +103,14 @@ export function PublicProfileCard({ rawHandle }: PublicProfileCardProps) {
     <main className="flex-1 min-h-screen flex items-center justify-center p-5">
       <article className="liquid-glass-strong w-full max-w-[380px] rounded-[30px] p-8 text-center flex flex-col items-center">
         {/* Avatar / Initials */}
-        <div
-          style={{ backgroundColor: publicProfile.presetBg }}
-          className="w-20 h-20 rounded-full text-white font-semibold text-[24px] flex items-center justify-center overflow-hidden shadow-md border-[3px] border-white mb-4"
-        >
-          {publicProfile.avatarDataUrl ? (
-            <img
-              src={publicProfile.avatarDataUrl}
-              alt={publicProfile.name}
-              className="w-full h-full object-cover"
-            />
-          ) : (
-            <span>{publicProfile.presetInitials}</span>
-          )}
-        </div>
+        <ProfileAvatar
+          avatarDataUrl={publicProfile.avatarDataUrl}
+          initials={publicProfile.presetInitials}
+          bgColor={publicProfile.presetBg}
+          alt={publicProfile.name}
+          size="xl"
+          className="shadow-md border-[3px] border-white mb-4"
+        />
 
         {/* Display Name */}
         <h1 className="text-[22px] font-bold ink-primary tracking-[-0.025em] leading-tight">

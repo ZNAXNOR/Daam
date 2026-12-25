@@ -2,6 +2,7 @@
 
 import { useDaam } from '@/context/DaamContext';
 import { OriginModal } from './OriginModal';
+import { ProfileAvatar } from './ProfileAvatar';
 
 export function QrScanModal() {
   const {
@@ -36,21 +37,16 @@ export function QrScanModal() {
       <div className="text-[11px] font-semibold uppercase tracking-widest ink-muted mb-3">
         Daam Profile Pass
       </div>
-      <div
-        style={{ backgroundColor: profile.presetBg }}
-        className="w-16 h-16 rounded-full mx-auto mb-2.5 text-white font-semibold text-[20px] flex items-center justify-center overflow-hidden shadow-md"
-      >
-        {profile.avatarDataUrl ? (
-          <img
-            id="scan-modal-avatar-img"
-            src={profile.avatarDataUrl}
-            alt="Profile photo"
-            className="w-full h-full object-cover"
-          />
-        ) : (
-          <span id="scan-modal-avatar-initials">{profile.presetInitials || 'AM'}</span>
-        )}
-      </div>
+      <ProfileAvatar
+        avatarDataUrl={profile.avatarDataUrl}
+        initials={profile.presetInitials || 'AM'}
+        bgColor={profile.presetBg}
+        alt="Profile photo"
+        size="lg"
+        className="mx-auto mb-2.5 shadow-md"
+        imgId="scan-modal-avatar-img"
+        initialsId="scan-modal-avatar-initials"
+      />
       <h3 id="scan-modal-name" className="text-[20px] font-bold ink-primary">
         {profile.name}
       </h3>

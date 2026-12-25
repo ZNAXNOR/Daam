@@ -3,17 +3,9 @@
 import React, { useEffect, useState } from 'react';
 import { USER_CLASSIFICATIONS, type UserClassification } from '@/lib/config';
 import { useDaam } from '@/context/DaamContext';
-import { GoogleMark } from './GoogleMark';
+import { sanitizeHandleInput } from '@/lib/ui';
+import { GoogleAccountCard } from './GoogleAccountCard';
 import { useUsernameAvailability } from '@/hooks/useUsernameAvailability';
-
-function sanitizeHandleInput(raw: string): string {
-  const cleaned = raw
-    .replace(/^@+/, '')
-    .toLowerCase()
-    .replace(/\s+/g, '')
-    .replace(/[^a-z0-9._-]/g, '');
-  return cleaned ? `@${cleaned}` : '';
-}
 
 export function OnboardingOverlay() {
   const {
@@ -317,52 +309,15 @@ export function OnboardingOverlay() {
             </p>
           </div>
 
-          {profile.googleEmail ? (
-            <div className="p-3 rounded-[18px] subtle-glass space-y-2.5">
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex items-center gap-2 min-w-0">
-                  <GoogleMark className="w-3.5 h-3.5 ink-primary shrink-0" />
-                  <span className="text-[12px] font-semibold ink-primary truncate">
-                    {profile.googleEmail}
-                  </span>
-                </div>
-                <button
-                  type="button"
-                  onClick={() => void disconnectGoogleAccount()}
-                  className="text-[11px] font-medium ink-secondary hover:text-rose-500 cursor-pointer shrink-0"
-                >
-                  Sign out
-                </button>
-              </div>
-              <div className="flex items-center justify-between gap-3 pt-2 border-t hairline-border">
-                <span className="text-[11px] ink-secondary">
-                  Email me product &amp; price updates
-                </span>
-                <button
-                  type="button"
-                  role="switch"
-                  aria-checked={profile.emailUpdatesOptIn}
-                  aria-label="Email me product and price updates"
-                  onClick={toggleEmailUpdatesOptIn}
-                  className="pill-switch"
-                >
-                  <span className="pill-switch-thumb" />
-                </button>
-              </div>
-            </div>
-          ) : (
-            <button
-              type="button"
-              disabled={isGoogleSigningIn}
-              onClick={() => void handleOnboardingGoogle()}
-              className="btn-light-pill w-full h-[38px] text-[12.5px] font-semibold"
-            >
-              <GoogleMark className="w-3.5 h-3.5 ink-primary shrink-0" />
-              <span>
-                {isGoogleSigningIn ? 'Connecting...' : 'Continue with Google (optional)'}
-              </span>
-            </button>
-          )}
+          <GoogleAccountCard
+            variant="onboarding"
+            email={profile.googleEmail}
+            emailUpdatesOptIn={profile.emailUpdatesOptIn}
+            isSigningIn={isGoogleSigningIn}
+            onConnect={handleOnboardingGoogle}
+            onDisconnect={disconnectGoogleAccount}
+            onToggleEmailUpdates={toggleEmailUpdatesOptIn}
+          />
 
           <div>
             <label
@@ -382,7 +337,7 @@ export function OnboardingOverlay() {
                 if (formError) setFormError('');
               }}
               placeholder="e.g. Riya Sharma"
-              className="w-full h-[40px] px-4 rounded-full subtle-glass text-[13px] font-medium ink-primary placeholder-[#868a96] focus:outline-none"
+              className="w-full h-[40px] px-4 rounded-full subtle-glass text-[13px] font-medium ink-primary placeholder-[var(--ink-muted)] focus:outline-none"
             />
           </div>
 
@@ -404,7 +359,7 @@ export function OnboardingOverlay() {
                 if (formError) setFormError('');
               }}
               placeholder="@riya.sharma"
-              className="w-full h-[40px] px-4 rounded-full subtle-glass text-[13px] font-medium ink-primary placeholder-[#868a96] focus:outline-none"
+              className="w-full h-[40px] px-4 rounded-full subtle-glass text-[13px] font-medium ink-primary placeholder-[var(--ink-muted)] focus:outline-none"
             />
             {handleCheck.status !== 'idle' && (
               <p
@@ -435,7 +390,7 @@ export function OnboardingOverlay() {
               value={bio}
               onChange={(e) => setBio(e.target.value)}
               placeholder="What do you usually shop for?"
-              className="w-full h-[40px] px-4 rounded-full subtle-glass text-[13px] font-medium ink-primary placeholder-[#868a96] focus:outline-none"
+              className="w-full h-[40px] px-4 rounded-full subtle-glass text-[13px] font-medium ink-primary placeholder-[var(--ink-muted)] focus:outline-none"
             />
           </div>
 

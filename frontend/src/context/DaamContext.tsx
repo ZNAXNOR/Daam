@@ -472,7 +472,7 @@ export function DaamProvider({ children }: { children: React.ReactNode }) {
   const applyThemeToDom = useCallback((next: ThemeMode) => {
     document.documentElement.dataset.theme = next;
     const meta = document.querySelector('meta[name="theme-color"]');
-    if (meta) meta.setAttribute('content', next === 'dark' ? '#09090b' : '#f4f5f7');
+    if (meta) meta.setAttribute('content', next === 'dark' ? '#09090b' : '#d5dce6');
   }, []);
 
   // Track previous route for "Back to Home" / "Back to Search Results" button labels.

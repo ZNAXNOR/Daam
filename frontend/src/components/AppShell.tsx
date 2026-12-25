@@ -21,16 +21,16 @@ export function AppShell({ children }: { children: React.ReactNode }) {
   // Standalone share routes (/product/[id], /u/[handle]) stay clean & mobile-adaptive without desktop chrome.
   const isStandalone = isStandaloneShareRoute(pathname);
 
-  // Global outside-click handler closing all dropdown popovers.
+  // Global outside-pointerdown handler closing all dropdown popovers before click/focus shifts occur.
   useEffect(() => {
-    const handleClick = (event: MouseEvent) => {
+    const handlePointerDown = (event: PointerEvent) => {
       const target = event.target as HTMLElement | null;
       if (!target) return;
       if (target.closest('[data-dropdown-zone]')) return;
       closeAllDropdowns();
     };
-    document.addEventListener('click', handleClick);
-    return () => document.removeEventListener('click', handleClick);
+    document.addEventListener('pointerdown', handlePointerDown);
+    return () => document.removeEventListener('pointerdown', handlePointerDown);
   }, [closeAllDropdowns]);
 
   if (isStandalone) {
