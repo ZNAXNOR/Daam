@@ -159,6 +159,8 @@ const MIN_ALARM_DELAY_MS = 30_000;
 const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
 const DEV_SNAPSHOT_TIMEOUT_MS = 2_000;
 const API_URL = (import.meta.env.WXT_API_URL ?? "http://localhost:3000").replace(/\/$/, "");
+const WEB_URL = (import.meta.env.WXT_WEB_URL ?? API_URL).replace(/\/$/, "");
+const WELCOME_SHOWN_KEY = "daam_welcome_shown";
 const USER_CONTRIBUTIONS_KEY = "daam_user_contributions";
 const INSTALL_ID_KEY = "daam_install_id";
 
@@ -1891,7 +1893,34 @@ async function handleRuntimeMessage(
 	return undefined;
 }
 
+function registerUninstallUrl(): void {
+	if (!/^https?:\/\//i.test(WEB_URL)) return;
+	try {
+		const version = browser.runtime.getManifest().version;
+		const url = `${WEB_URL}/ext/uninstall?v=${encodeURIComponent(version)}`;
+		void browser.runtime.setUninstallURL(url).catch(() => {});
+	} catch {
+		// Non-fatal in environments without setUninstallURL.
+	}
+}
+
+async function openWelcomeOnceOnInstall(): Promise<void> {
+	if (!/^https?:\/\//i.test(WEB_URL)) return;
+	try {
+		const stored = await browser.storage.local.get(WELCOME_SHOWN_KEY);
+		if (stored[WELCOME_SHOWN_KEY]) return;
+		await browser.storage.local.set({ [WELCOME_SHOWN_KEY]: true });
+		const version = browser.runtime.getManifest().version;
+		await browser.tabs.create({
+			url: `${WEB_URL}/ext/welcome?v=${encodeURIComponent(version)}`,
+		});
+	} catch {
+		// Non-fatal: never block extension installation if tab creation fails.
+	}
+}
+
 export default defineBackground(() => {
+	registerUninstallUrl();
 	browser.alarms.onAlarm.addListener((alarm) => {
 		if (alarm.name === RETRY_ALARM) {
 			void flushPendingIngestions();
@@ -1912,15 +1941,20 @@ export default defineBackground(() => {
 		}
 	});
 	browser.runtime.onStartup.addListener(() => {
+		registerUninstallUrl();
 		void refreshConfigsIfStale();
 		void browser.alarms.create(CONFIG_REFRESH_ALARM, { periodInMinutes: 12 * 60 });
 		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	});
-	browser.runtime.onInstalled.addListener(() => {
+	browser.runtime.onInstalled.addListener((details) => {
+		registerUninstallUrl();
 		void getInstallId().catch(() => logger.dataSendFailed());
 		void refreshConfigsIfStale();
 		void browser.alarms.create(CONFIG_REFRESH_ALARM, { periodInMinutes: 12 * 60 });
 		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
+		if (details.reason === "install") {
+			void openWelcomeOnceOnInstall();
+		}
 	});
 
 	// Use the classic synchronous MV3 sendResponse + return true pattern so every

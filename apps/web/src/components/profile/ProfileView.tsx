@@ -625,11 +625,6 @@ export function ProfileView({ initialUser, currentSessionId }: ProfileViewProps)
 							<Button asChild variant="outline" size="sm">
 								<Link href="/data">Open Data</Link>
 							</Button>
-							{!extensionStatus?.installed && (
-								<Button asChild variant="ghost" size="sm">
-									<Link href="/welcome">Setup Guide</Link>
-								</Button>
-							)}
 						</div>
 					</section>
 				</div>

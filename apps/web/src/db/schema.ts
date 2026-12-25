@@ -156,6 +156,16 @@ export const reportedIssues = pgTable(
 	(table) => [uniqueIndex("reported_issues_fingerprint_idx").on(table.fingerprint)],
 );
 
+export const uninstallFeedback = pgTable("uninstall_feedback", {
+	id: integer().primaryKey().generatedAlwaysAsIdentity(),
+	reason: text().notNull(),
+	comment: text(),
+	extensionVersion: text("extension_version"),
+	createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+		.notNull()
+		.defaultNow(),
+});
+
 export type Platform = typeof platforms.$inferSelect;
 export type NewPlatform = typeof platforms.$inferInsert;
 export type Seller = typeof sellers.$inferSelect;
@@ -166,3 +176,5 @@ export type PriceHistory = typeof priceHistory.$inferSelect;
 export type NewPriceHistory = typeof priceHistory.$inferInsert;
 export type ReportedIssue = typeof reportedIssues.$inferSelect;
 export type NewReportedIssue = typeof reportedIssues.$inferInsert;
+export type UninstallFeedback = typeof uninstallFeedback.$inferSelect;
+export type NewUninstallFeedback = typeof uninstallFeedback.$inferInsert;

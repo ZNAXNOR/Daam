@@ -71,6 +71,13 @@
       "when": 1798170767726,
       "tag": "0009_messy_black_tarantula",
       "breakpoints": true
+    },
+    {
+      "idx": 10,
+      "version": "7",
+      "when": 1798210936256,
+      "tag": "0010_fancy_cyclops",
+      "breakpoints": true
     }
   ]
 }
