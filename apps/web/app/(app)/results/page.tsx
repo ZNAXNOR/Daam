@@ -1,27 +1,29 @@
 ﻿"use client";
 
-import { Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import type { ProductRow } from "@daam/contracts";
-import { AlertCircle, ArrowUpRight, Search, X } from "lucide-react";
-import { searchCatalog } from "@/lib/api";
-import { formatINR } from "@/lib/format";
-import { Badge } from "@/src/components/ui/badge";
+import type { MiniVerdict, ProductRow, StorePlatform } from "@daam/contracts";
+import { AlertCircle } from "lucide-react";
+import { fetchProductVerdicts, searchCatalog, type ShoppingCategory } from "@/lib/api";
+import {
+	formatMarketplaceName,
+	productRowToCardProps,
+	verdictToBadgeProps,
+} from "@/lib/adapters/catalogAdapter";
+import { ProductCard } from "@/components/ProductCard";
+import { SearchBar } from "@/components/SearchBar";
 import { Button } from "@/src/components/ui/button";
-import { Card, CardContent } from "@/src/components/ui/card";
-import { Input } from "@/src/components/ui/input";
+import { Card } from "@/src/components/ui/card";
 import { Skeleton } from "@/src/components/ui/skeleton";
 
-const CATEGORY_PILLS = [
+const CATEGORY_PILLS: readonly ShoppingCategory[] = [
 	"All Shopping",
 	"E-commerce",
 	"Quick Commerce",
 	"Pharma",
 	"Lab Tests",
-] as const;
-
-type CategoryPill = (typeof CATEGORY_PILLS)[number];
+];
 
 const SORT_OPTIONS = [
 	{ value: "relevance", label: "Relevance" },
@@ -32,11 +34,38 @@ const SORT_OPTIONS = [
 
 type SortKey = (typeof SORT_OPTIONS)[number]["value"];
 
-function isAbortError(error: unknown): boolean {
-	return error instanceof DOMException && error.name === "AbortError";
+const DISPLAY_TO_PLATFORM: Record<string, StorePlatform> = {
+	amazon: "amazon_in",
+	"amazon us": "amazon_com",
+	flipkart: "flipkart",
+	blinkit: "blinkit",
+	zepto: "zepto",
+	"swiggy instamart": "instamart",
+	instamart: "instamart",
+	bigbasket: "bigbasket",
+	"tata 1mg": "tata_1mg",
+	"tata 1mg labs": "tata_1mg_labs",
+	pharmeasy: "pharmeasy",
+	"pharmeasy diagnostics": "pharmeasy_labs",
+	truemeds: "truemeds",
+	"truemeds labs": "truemeds_labs",
+	netmeds: "netmeds",
+	orangelabs: "orange_health",
+	"orange health": "orange_health",
+	walmart: "walmart",
+	target: "target",
+};
+
+function resolvePlatformSlug(marketplace: string): StorePlatform | null {
+	const key = marketplace.trim().toLowerCase();
+	if (DISPLAY_TO_PLATFORM[key]) return DISPLAY_TO_PLATFORM[key];
+	if (Object.values(DISPLAY_TO_PLATFORM).includes(key as StorePlatform)) {
+		return key as StorePlatform;
+	}
+	return null;
 }
 
-function normalizeCategory(raw: string | null): CategoryPill {
+function normalizeCategory(raw: string | null): ShoppingCategory {
 	if (!raw) return "All Shopping";
 	const found = CATEGORY_PILLS.find((c) => c.toLowerCase() === raw.trim().toLowerCase());
 	return found ?? "All Shopping";
@@ -50,7 +79,7 @@ function normalizeSort(raw: string | null): SortKey {
 
 function buildResultsUrl(params: {
 	q?: string;
-	category?: CategoryPill;
+	category?: ShoppingCategory;
 	marketplace?: string;
 	sort?: SortKey;
 }): string {
@@ -79,51 +108,16 @@ function parseTimestamp(iso: string | null | undefined): number {
 	return Number.isFinite(ms) ? ms : 0;
 }
 
-function ProductThumbnail({
-	imageUrl,
-	fallbackLabel,
-}: {
-	imageUrl: string | null;
-	fallbackLabel: string;
-}) {
-	const [errored, setErrored] = useState(false);
-
-	if (!imageUrl || errored) {
-		return (
-			<div className="flex aspect-[4/3] w-full items-center justify-center rounded-xl border border-hairline bg-surface-subtle text-lg font-semibold tracking-wide text-ink-muted">
-				{fallbackLabel.slice(0, 2).toUpperCase()}
-			</div>
-		);
-	}
-
-	return (
-		<div className="flex aspect-[4/3] w-full items-center justify-center overflow-hidden rounded-xl border border-hairline bg-surface p-3">
-			<img
-				src={imageUrl}
-				alt=""
-				onError={() => setErrored(true)}
-				className="h-full w-full object-contain"
-			/>
-		</div>
-	);
-}
-
 function ResultsSkeleton() {
 	return (
-		<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
-			{Array.from({ length: 6 }).map((_, idx) => (
-				<Card key={idx} className="overflow-hidden">
-					<CardContent className="flex flex-col gap-3 p-4">
-						<Skeleton className="aspect-[4/3] w-full rounded-xl" />
-						<div className="flex gap-2">
-							<Skeleton className="h-5 w-20 rounded-full" />
-							<Skeleton className="h-5 w-24 rounded-full" />
-						</div>
-						<Skeleton className="h-5 w-full" />
-						<Skeleton className="h-4 w-2/3" />
-						<Skeleton className="mt-1 h-6 w-28" />
-					</CardContent>
-				</Card>
+		<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
+			{Array.from({ length: 8 }).map((_, idx) => (
+				<div key={idx} className="liquid-glass rounded-[24px] p-4 flex flex-col gap-3">
+					<Skeleton className="h-[176px] w-full rounded-[18px]" />
+					<Skeleton className="h-5 w-full" />
+					<Skeleton className="h-4 w-2/3" />
+					<Skeleton className="mt-1 h-6 w-28" />
+				</div>
 			))}
 		</div>
 	);
@@ -132,6 +126,8 @@ function ResultsSkeleton() {
 function ResultsContent() {
 	const router = useRouter();
 	const searchParams = useSearchParams();
+	const searchZoneRef = useRef<HTMLDivElement>(null);
+	const requestIdRef = useRef(0);
 
 	const queryParam = searchParams.get("q") ?? "";
 	const activeCategory = normalizeCategory(searchParams.get("category"));
@@ -139,7 +135,9 @@ function ResultsContent() {
 	const activeSort = normalizeSort(searchParams.get("sort"));
 
 	const [draftQuery, setDraftQuery] = useState(queryParam);
+	const [isCategoryOpen, setIsCategoryOpen] = useState(false);
 	const [rows, setRows] = useState<ProductRow[]>([]);
+	const [verdictsByRowId, setVerdictsByRowId] = useState<Record<number, MiniVerdict>>({});
 	const [isLoading, setIsLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
 
@@ -147,36 +145,86 @@ function ResultsContent() {
 		setDraftQuery(queryParam);
 	}, [queryParam]);
 
+	useEffect(() => {
+		if (!isCategoryOpen) return;
+		const onPointerDown = (event: PointerEvent) => {
+			if (searchZoneRef.current && !searchZoneRef.current.contains(event.target as Node)) {
+				setIsCategoryOpen(false);
+			}
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setIsCategoryOpen(false);
+		};
+		document.addEventListener("pointerdown", onPointerDown);
+		window.addEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("pointerdown", onPointerDown);
+			window.removeEventListener("keydown", onKeyDown);
+		};
+	}, [isCategoryOpen]);
+
 	const fetchResults = useCallback(
-		async (q: string, category: CategoryPill, signal?: AbortSignal) => {
+		async (q: string, category: ShoppingCategory) => {
+			const requestId = ++requestIdRef.current;
 			setIsLoading(true);
 			setError(null);
+			setVerdictsByRowId({});
+
 			try {
-				const data = await searchCatalog({ q, category, signal });
-				if (signal?.aborted) return;
-				setRows(Array.isArray(data.products) ? data.products : []);
-			} catch (err) {
-				if (isAbortError(err)) return;
+				const data = await searchCatalog({ q, category });
+				if (requestId !== requestIdRef.current) return;
+
+				const products = Array.isArray(data.products) ? data.products : [];
+				setRows(products);
+				setIsLoading(false);
+
+				// Non-blocking follow-up fetch for MiniVerdicts; failures degrade silently.
+				const grouped = new Map<StorePlatform, ProductRow[]>();
+				for (const row of products) {
+					const platform = resolvePlatformSlug(row.marketplace);
+					if (!platform || !row.asin_or_sku) continue;
+					const list = grouped.get(platform) ?? [];
+					list.push(row);
+					grouped.set(platform, list);
+				}
+
+				if (grouped.size > 0) {
+					void Promise.allSettled(
+						[...grouped.entries()].map(async ([platform, groupRows]) => {
+							const ids = groupRows.map((r) => r.asin_or_sku).slice(0, 20);
+							const verdicts = await fetchProductVerdicts({ platform, ids });
+							if (requestId !== requestIdRef.current) return;
+							setVerdictsByRowId((prev) => {
+								const next = { ...prev };
+								for (const row of groupRows) {
+									const verdict = verdicts[row.asin_or_sku];
+									if (verdict) next[row.id] = verdict;
+								}
+								return next;
+							});
+						}),
+					);
+				}
+			} catch {
+				if (requestId !== requestIdRef.current) return;
 				setRows([]);
 				setError("Unable to load catalog results. Please try again.");
-			} finally {
-				if (!signal?.aborted) {
-					setIsLoading(false);
-				}
+				setIsLoading(false);
 			}
 		},
 		[],
 	);
 
 	useEffect(() => {
-		const controller = new AbortController();
-		void fetchResults(queryParam, activeCategory, controller.signal);
-		return () => controller.abort();
+		void fetchResults(queryParam, activeCategory);
+		return () => {
+			requestIdRef.current += 1;
+		};
 	}, [activeCategory, fetchResults, queryParam]);
 
 	const availableMarketplaces = useMemo(() => {
 		return [...new Set(rows.map((r) => r.marketplace).filter(Boolean))].sort((a, b) =>
-			a.localeCompare(b),
+			formatMarketplaceName(a).localeCompare(formatMarketplaceName(b)),
 		);
 	}, [rows]);
 
@@ -198,25 +246,34 @@ function ResultsContent() {
 					? a.current_price - b.current_price
 					: b.current_price - a.current_price;
 			}
-			// recent
 			return parseTimestamp(b.updated_at) - parseTimestamp(a.updated_at);
 		});
 	}, [activeMarketplace, activeSort, rows]);
 
-	const handleSearchSubmit = (e: React.FormEvent) => {
-		e.preventDefault();
-		// Clear marketplace when q changes so stale store filters never zero out results.
+	const handleSearchSubmit = (submittedQuery: string) => {
+		setIsCategoryOpen(false);
 		router.push(
 			buildResultsUrl({
-				q: draftQuery,
+				q: submittedQuery,
 				category: activeCategory,
 				sort: activeSort,
 			}),
 		);
 	};
 
-	const handleCategorySelect = (category: CategoryPill) => {
-		// Clear marketplace when category changes.
+	const handleClearSearch = () => {
+		setDraftQuery("");
+		setIsCategoryOpen(false);
+		router.push(
+			buildResultsUrl({
+				category: activeCategory,
+				sort: activeSort,
+			}),
+		);
+	};
+
+	const handleCategorySelect = (category: ShoppingCategory) => {
+		setIsCategoryOpen(false);
 		router.replace(
 			buildResultsUrl({
 				q: queryParam,
@@ -253,6 +310,7 @@ function ResultsContent() {
 
 	const handleClearAll = () => {
 		setDraftQuery("");
+		setIsCategoryOpen(false);
 		router.push("/results");
 	};
 
@@ -279,56 +337,21 @@ function ResultsContent() {
 						</p>
 					</div>
 
-					<form
-						onSubmit={handleSearchSubmit}
-						className="flex w-full items-center gap-2 md:max-w-md"
-					>
-						<div className="relative flex-1">
-							<Search className="pointer-events-none absolute top-1/2 left-3.5 size-4 -translate-y-1/2 text-ink-muted" />
-							<Input
-								type="search"
-								value={draftQuery}
-								onChange={(e) => setDraftQuery(e.target.value)}
-								placeholder="Refine search..."
-								aria-label="Refine search query"
-								className="pr-9 pl-10"
-							/>
-							{draftQuery.length > 0 && (
-								<button
-									type="button"
-									onClick={() => setDraftQuery("")}
-									aria-label="Clear search input"
-									className="absolute top-1/2 right-2.5 inline-flex size-6 -translate-y-1/2 items-center justify-center rounded-full text-ink-muted transition hover:bg-surface-subtle hover:text-ink cursor-pointer"
-								>
-									<X className="size-3.5" />
-								</button>
-							)}
-						</div>
-						<Button type="submit">Search</Button>
-					</form>
-				</div>
-
-				{/* Category Filter Pills */}
-				<div
-					role="group"
-					aria-label="Filter by shopping vertical"
-					className="flex flex-wrap items-center gap-2"
-				>
-					{CATEGORY_PILLS.map((pill) => {
-						const isActive = pill === activeCategory;
-						return (
-							<Button
-								key={pill}
-								type="button"
-								size="sm"
-								variant={isActive ? "default" : "outline"}
-								aria-pressed={isActive}
-								onClick={() => handleCategorySelect(pill)}
-							>
-								{pill}
-							</Button>
-						);
-					})}
+					<div ref={searchZoneRef} className="w-full md:w-auto md:min-w-[380px]">
+						<SearchBar
+							variant="compact"
+							query={draftQuery}
+							onQueryChange={setDraftQuery}
+							onSubmit={handleSearchSubmit}
+							onClear={handleClearSearch}
+							categories={CATEGORY_PILLS}
+							activeCategory={activeCategory}
+							isCategoryOpen={isCategoryOpen}
+							onToggleCategory={() => setIsCategoryOpen((prev) => !prev)}
+							onSelectCategory={handleCategorySelect}
+							placeholder="Refine search..."
+						/>
+					</div>
 				</div>
 
 				{/* Dynamic Marketplace & Sort Row */}
@@ -355,7 +378,7 @@ function ResultsContent() {
 											aria-pressed={isSelected}
 											onClick={() => handleMarketplaceSelect(market)}
 										>
-											{market}
+											{formatMarketplaceName(market)}
 										</Button>
 									);
 								})}
@@ -426,86 +449,20 @@ function ResultsContent() {
 					</div>
 				</Card>
 			) : (
-				<div className="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3">
+				<div className="grid grid-cols-1 gap-5 sm:grid-cols-2 xl:grid-cols-4">
 					{visibleRows.map((row) => {
+						const cardProps = productRowToCardProps(row);
+						const rawVerdict = verdictsByRowId[row.id];
+						const verdict = rawVerdict ? verdictToBadgeProps(rawVerdict) : null;
 						const href = `/product/${encodeURIComponent(row.asin_or_sku || String(row.id))}`;
-						const validPrice = hasValidPrice(row.current_price);
-						const showMrp =
-							validPrice &&
-							typeof row.mrp === "number" &&
-							Number.isFinite(row.mrp) &&
-							row.mrp > row.current_price;
-						const discountPct = showMrp
-							? Math.round(((row.mrp! - row.current_price) / row.mrp!) * 100)
-							: 0;
-						const showDiscount = discountPct >= 1 && discountPct <= 99;
 
 						return (
-							<Link key={row.id} href={href} className="group block no-underline">
-								<Card className="flex h-full flex-col overflow-hidden transition group-hover:-translate-y-0.5 group-hover:border-hairline-strong">
-									<CardContent className="flex flex-1 flex-col gap-3 p-4">
-										<ProductThumbnail
-											key={row.image_url ?? row.id}
-											imageUrl={row.image_url}
-											fallbackLabel={row.brand ?? row.marketplace}
-										/>
-
-										<div className="flex flex-wrap items-center gap-1.5">
-											<Badge variant="secondary">{row.marketplace}</Badge>
-											<Badge variant="outline">{row.category}</Badge>
-											{!row.in_stock && (
-												<Badge variant="outline" className="text-negative">
-													Out of stock
-												</Badge>
-											)}
-										</div>
-
-										<div className="min-w-0 flex-1">
-											<h2 className="line-clamp-2 text-sm font-semibold leading-snug text-ink group-hover:underline">
-												{row.title}
-											</h2>
-											{row.brand && (
-												<p className="mt-1 truncate text-xs text-ink-secondary">
-													{row.brand}
-												</p>
-											)}
-										</div>
-
-										<div className="mt-auto flex items-end justify-between gap-2 border-t border-hairline pt-3">
-											<div>
-												{validPrice ? (
-													<div className="flex flex-wrap items-baseline gap-2">
-														<span className="text-lg font-bold tracking-tight text-ink">
-															{formatINR(row.current_price)}
-														</span>
-														{showMrp && (
-															<span className="text-xs text-ink-muted line-through">
-																{formatINR(row.mrp!)}
-															</span>
-														)}
-														{showDiscount && (
-															<Badge variant="secondary" className="text-[11px]">
-																{discountPct}% off
-															</Badge>
-														)}
-													</div>
-												) : (
-													<span className="text-xs text-ink-muted">
-														Price unavailable
-													</span>
-												)}
-												{row.delivery_eta && (
-													<p className="mt-0.5 text-xs text-ink-muted">
-														{row.delivery_eta}
-													</p>
-												)}
-											</div>
-
-											<ArrowUpRight className="size-4 shrink-0 text-ink-muted transition group-hover:text-ink" />
-										</div>
-									</CardContent>
-								</Card>
-							</Link>
+							<ProductCard
+								key={row.id}
+								{...cardProps}
+								verdict={verdict}
+								onOpen={() => router.push(href)}
+							/>
 						);
 					})}
 				</div>

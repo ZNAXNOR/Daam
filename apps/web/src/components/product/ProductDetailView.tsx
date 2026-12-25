@@ -1,18 +1,60 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
-import type { ProductDetailResponse, TimeframeKey } from "@daam/contracts";
-import { ArrowLeft, ExternalLink } from "lucide-react";
+import {
+	StorePlatformSchema,
+	type MiniVerdict,
+	type ProductDetailResponse,
+	type StorePlatform,
+	type TimeframeKey,
+} from "@daam/contracts";
+import { ExternalLink } from "lucide-react";
+import { fetchProductVerdicts } from "@/lib/api";
+import {
+	formatMarketplaceName,
+	productDetailToViewProps,
+	verdictToBadgeProps,
+} from "@/lib/adapters/catalogAdapter";
 import { formatINR } from "@/lib/format";
+import { BackButton } from "@/components/BackButton";
+import { PriceHistoryChart } from "@/components/PriceHistoryChart";
+import { ShareMenu } from "@/components/ShareMenu";
 import { Badge } from "@/src/components/ui/badge";
 import { Button } from "@/src/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/src/components/ui/card";
 import { Separator } from "@/src/components/ui/separator";
-import { PriceHistoryChart } from "./PriceHistoryChart";
 
 const TIMEFRAMES: readonly TimeframeKey[] = ["1M", "3M", "6M", "1Y"];
+
+const DISPLAY_TO_PLATFORM: Record<string, StorePlatform> = {
+	amazon: "amazon_in",
+	"amazon us": "amazon_com",
+	flipkart: "flipkart",
+	blinkit: "blinkit",
+	zepto: "zepto",
+	"swiggy instamart": "instamart",
+	instamart: "instamart",
+	bigbasket: "bigbasket",
+	"tata 1mg": "tata_1mg",
+	"tata 1mg labs": "tata_1mg_labs",
+	pharmeasy: "pharmeasy",
+	"pharmeasy diagnostics": "pharmeasy_labs",
+	truemeds: "truemeds",
+	"truemeds labs": "truemeds_labs",
+	netmeds: "netmeds",
+	orangelabs: "orange_health",
+	"orange health": "orange_health",
+	walmart: "walmart",
+	target: "target",
+};
+
+function resolveStorePlatform(rawMarketplace: string): StorePlatform | null {
+	const direct = StorePlatformSchema.safeParse(rawMarketplace.trim().toLowerCase());
+	if (direct.success) return direct.data;
+	return DISPLAY_TO_PLATFORM[rawMarketplace.trim().toLowerCase()] ?? null;
+}
 
 function hasValidPrice(price: number | null | undefined): price is number {
 	return typeof price === "number" && Number.isFinite(price) && price > 0;
@@ -73,12 +115,45 @@ function ProductThumbnail({
 
 export function ProductDetailView({ detail }: { detail: ProductDetailResponse }) {
 	const router = useRouter();
-	const { product, comparisons, priceHistory, stats } = detail;
+	const adapted = useMemo(() => productDetailToViewProps(detail), [detail]);
+	const { product, comparisons, historyByTimeframe, stats } = adapted;
 
 	const [timeframe, setTimeframe] = useState<TimeframeKey>("3M");
-	const [selectedMarketplace, setSelectedMarketplace] = useState<string>(product.marketplace);
+	const [selectedMarketplace, setSelectedMarketplace] = useState<string>(
+		product.marketplaceLabel,
+	);
+	const [verdict, setVerdict] = useState<MiniVerdict | null>(null);
 
-	const timeframeSeries = priceHistory.timeframes[timeframe] ?? {};
+	useEffect(() => {
+		setSelectedMarketplace(product.marketplaceLabel);
+		setVerdict(null);
+	}, [product.id, product.marketplaceLabel]);
+
+	// Non-blocking verdict fetch; degrades silently on unsupported slugs or errors.
+	useEffect(() => {
+		const platform = resolveStorePlatform(product.marketplace);
+		if (!platform || !product.asin_or_sku) return;
+
+		let cancelled = false;
+		void fetchProductVerdicts({
+			platform,
+			ids: [product.asin_or_sku],
+		})
+			.then((verdicts) => {
+				if (cancelled) return;
+				const match = verdicts[product.asin_or_sku];
+				if (match) setVerdict(match);
+			})
+			.catch(() => {
+				// Silent fallback when verdicts are unavailable.
+			});
+
+		return () => {
+			cancelled = true;
+		};
+	}, [product.asin_or_sku, product.marketplace]);
+
+	const timeframeSeries = historyByTimeframe[timeframe] ?? {};
 	const marketplacesWithHistory = useMemo(
 		() =>
 			Object.entries(timeframeSeries)
@@ -89,9 +164,9 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 
 	const activeMarketplace = marketplacesWithHistory.includes(selectedMarketplace)
 		? selectedMarketplace
-		: marketplacesWithHistory.includes(product.marketplace)
-			? product.marketplace
-			: marketplacesWithHistory[0] ?? product.marketplace;
+		: marketplacesWithHistory.includes(product.marketplaceLabel)
+			? product.marketplaceLabel
+			: marketplacesWithHistory[0] ?? product.marketplaceLabel;
 
 	const activePoints = timeframeSeries[activeMarketplace] ?? [];
 
@@ -122,6 +197,11 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 	const showDiscount = discountPct >= 1 && discountPct <= 99;
 	const externalUrl = getSafeExternalUrl(product.product_url);
 	const formattedDate = formatUpdatedAt(product.updated_at);
+	const lowestMarketplaceLabel = stats.lowestMarketplace
+		? formatMarketplaceName(stats.lowestMarketplace)
+		: "—";
+	const verdictBadge = verdict ? verdictToBadgeProps(verdict) : null;
+	const sharePath = `/product/${encodeURIComponent(product.asin_or_sku || String(product.id))}`;
 
 	const sortedComparisons = useMemo(
 		() =>
@@ -138,13 +218,10 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 
 	return (
 		<main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-6 py-8 sm:px-10 sm:py-10">
-			{/* Top Navigation Breadcrumb */}
+			{/* Top Navigation Breadcrumb & Share */}
 			<div className="flex flex-wrap items-center justify-between gap-3">
 				<div className="flex items-center gap-3">
-					<Button type="button" variant="outline" size="sm" onClick={handleBackToResults}>
-						<ArrowLeft />
-						<span>Back to Results</span>
-					</Button>
+					<BackButton onClick={handleBackToResults} label="Back to Results" />
 					<Link
 						href="/search"
 						className="text-sm font-medium text-ink-secondary underline-offset-4 hover:text-ink hover:underline"
@@ -153,7 +230,16 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 					</Link>
 				</div>
 
-				<span className="font-mono text-xs text-ink-muted">{product.asin_or_sku}</span>
+				<div className="flex items-center gap-3">
+					<span className="font-mono text-xs text-ink-muted">{product.asin_or_sku}</span>
+					<ShareMenu
+						shareUrl={sharePath}
+						title={`${product.title} — Daam`}
+						text={`Track ${product.title} on ${product.marketplaceLabel} via Daam`}
+						buttonId="product-share-button"
+						menuPosition="below"
+					/>
+				</div>
 			</div>
 
 			{/* Product Overview */}
@@ -162,14 +248,21 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 					<ProductThumbnail
 						key={product.image_url ?? product.id}
 						imageUrl={product.image_url}
-						fallbackLabel={product.brand ?? product.marketplace}
+						fallbackLabel={product.brand ?? product.marketplaceLabel}
 					/>
 
 					<div className="flex min-w-0 flex-col justify-between gap-4">
 						<div>
 							<div className="flex flex-wrap items-center gap-2">
-								<Badge variant="secondary">{product.marketplace}</Badge>
+								<Badge variant="secondary">{product.marketplaceLabel}</Badge>
 								<Badge variant="outline">{product.category}</Badge>
+								{verdictBadge && (
+									<span
+										className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${verdictBadge.badgeClass}`}
+									>
+										{verdictBadge.label}
+									</span>
+								)}
 								{!product.in_stock && (
 									<Badge variant="outline" className="text-negative">
 										Out of stock
@@ -219,7 +312,7 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 							{externalUrl && (
 								<Button asChild>
 									<a href={externalUrl} target="_blank" rel="noopener noreferrer">
-										<span>View on {product.marketplace}</span>
+										<span>View on {product.marketplaceLabel}</span>
 										<ExternalLink />
 									</a>
 								</Button>
@@ -237,7 +330,7 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 						<p className="mt-1 text-lg font-bold text-ink">
 							{validPrice ? formatINR(product.current_price) : "—"}
 						</p>
-						<p className="mt-0.5 text-xs text-ink-secondary">{product.marketplace}</p>
+						<p className="mt-0.5 text-xs text-ink-secondary">{product.marketplaceLabel}</p>
 					</CardContent>
 				</Card>
 
@@ -247,9 +340,7 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 						<p className="mt-1 text-lg font-bold text-ink">
 							{hasValidPrice(stats.lowestPrice) ? formatINR(stats.lowestPrice) : "—"}
 						</p>
-						<p className="mt-0.5 text-xs text-ink-secondary">
-							{stats.lowestMarketplace || "—"}
-						</p>
+						<p className="mt-0.5 text-xs text-ink-secondary">{lowestMarketplaceLabel}</p>
 					</CardContent>
 				</Card>
 
@@ -281,9 +372,7 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 			{/* Price History Chart */}
 			<Card>
 				<CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-					<div>
-						<CardTitle className="text-base">Price History</CardTitle>
-					</div>
+					<CardTitle className="text-base">Price History</CardTitle>
 
 					<div className="flex flex-wrap items-center gap-1.5">
 						{TIMEFRAMES.map((tf) => {
@@ -324,7 +413,11 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 						</div>
 					)}
 
-					<PriceHistoryChart points={activePoints} marketplace={activeMarketplace} />
+					<PriceHistoryChart
+						points={activePoints}
+						storeLabel={activeMarketplace}
+						timeframe={timeframe}
+					/>
 				</CardContent>
 			</Card>
 
@@ -336,7 +429,8 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 				<CardContent>
 					{sortedComparisons.length <= 1 ? (
 						<p className="text-sm text-ink-secondary">
-							Currently tracked on <span className="font-medium text-ink">{product.marketplace}</span>.
+							Currently tracked on{" "}
+							<span className="font-medium text-ink">{product.marketplaceLabel}</span>.
 							Additional store listings will appear here as they are observed.
 						</p>
 					) : (
@@ -356,7 +450,7 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 									>
 										<div className="flex min-w-0 items-center gap-2.5">
 											<Badge variant={isLowest ? "default" : "secondary"}>
-												{item.marketplace}
+												{item.marketplaceLabel}
 											</Badge>
 											{isLowest && (
 												<span className="text-xs font-medium text-positive">

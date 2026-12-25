@@ -1,184 +1,117 @@
-﻿import Link from 'next/link';
+﻿import Link from "next/link";
+import { REPO_URL } from "@/src/landing/links";
+import { Badge } from "@/src/components/ui/badge";
+import { Button } from "@/src/components/ui/button";
+import { Card, CardContent } from "@/src/components/ui/card";
+import { Separator } from "@/src/components/ui/separator";
 
 export default function AboutPage() {
-  return (
-    <main
-      id="view-about"
-      className="view-section flex-1 w-full max-w-[960px] mx-auto px-5 sm:px-8 pt-6 pb-16"
-    >
-      <div className="liquid-glass rounded-[28px] p-7 sm:p-10 space-y-8">
-        <div className="border-b hairline-border pb-6">
-          <span className="inline-flex subtle-glass rounded-full px-3.5 py-1 text-[11px] font-semibold uppercase tracking-wider ink-secondary mb-3">
-            About Daam
-          </span>
-          <h1 className="text-[30px] sm:text-[38px] font-bold tracking-[-0.03em] ink-primary leading-tight mb-3">
-            One independent search layer for Indian commerce.
-          </h1>
-          <p className="text-[15px] ink-secondary leading-relaxed max-w-[740px]">
-            Online shopping in India is fragmented across marketplaces, quick-commerce apps, online
-            pharmacies, and diagnostic labs. Comparing a single item—or a full household
-            basket—often means juggling a dozen tabs, inconsistent delivery charges, and sponsored
-            placements that prioritize ad spend over price.{' '}
-            <strong className="ink-primary font-semibold">Daam</strong> is an independent shopping
-            search and price-comparison utility built to bring clarity, speed, and neutrality back
-            to everyday buying decisions.
-          </p>
-        </div>
+	return (
+		<main className="mx-auto flex w-full max-w-4xl flex-1 flex-col gap-6 px-6 py-10 sm:px-10 sm:py-12">
+			<Card>
+				<CardContent className="flex flex-col gap-8 p-7 sm:p-10">
+					<div className="flex flex-col gap-3">
+						<div>
+							<Badge variant="secondary">About Daam</Badge>
+						</div>
+						<h1 className="font-display text-3xl font-semibold leading-tight tracking-[-0.025em] text-ink sm:text-4xl">
+							One independent price-intelligence layer for Indian commerce.
+						</h1>
+						<p className="max-w-2xl text-base leading-relaxed text-ink-secondary">
+							Online shopping is fragmented across marketplaces, quick-commerce apps,
+							online pharmacies, and diagnostic labs. Comparing prices—or checking whether
+							a strikethrough discount is genuine—often means juggling tabs and sponsored
+							placements. <strong className="font-semibold text-ink">Daam</strong> is an
+							open-source browser extension and public price index built to make real price
+							history transparent.
+						</p>
+					</div>
 
-        {/* How Daam Works */}
-        <div className="space-y-4">
-          <h2 className="text-[18px] font-bold ink-primary">How Daam Works</h2>
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div className="subtle-glass rounded-[22px] p-5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider ink-muted mb-2">
-                01 · Unified Multi-Vertical Search
-              </div>
-              <h3 className="text-[15px] font-semibold ink-primary mb-1.5">Canonical Matching</h3>
-              <p className="text-[13px] ink-secondary leading-relaxed">
-                Query once across E-commerce, Quick Commerce, Pharmacy, and Diagnostic Lab Tests.
-                Daam normalizes product titles, storage/pack variants, and specifications into
-                canonical listings so you can compare like-for-like offers without manually
-                re-filtering across platforms.
-              </p>
-            </div>
-            <div className="subtle-glass rounded-[22px] p-5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider ink-muted mb-2">
-                02 · Universal Cart
-              </div>
-              <h3 className="text-[15px] font-semibold ink-primary mb-1.5">
-                True Basket Comparison
-              </h3>
-              <p className="text-[13px] ink-secondary leading-relaxed">
-                The lowest headline price rarely reflects the true checkout cost once shipping and
-                handling fees apply. Build your list once in the Universal Cart and compare complete
-                store-by-store basket totals—including estimated delivery charges and stock
-                availability—side by side.
-              </p>
-            </div>
-            <div className="subtle-glass rounded-[22px] p-5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider ink-muted mb-2">
-                03 · Local-First Personalization
-              </div>
-              <h3 className="text-[15px] font-semibold ink-primary mb-1.5">
-                Your Stores, Your Device
-              </h3>
-              <p className="text-[13px] ink-secondary leading-relaxed">
-                Enable or disable connected retailers at any time, manage delivery PIN codes, and
-                inspect historical price movements—all stored locally in your browser rather than
-                locked behind mandatory account walls or profiling servers.
-              </p>
-            </div>
-            <div className="subtle-glass rounded-[22px] p-5">
-              <div className="text-[11px] font-semibold uppercase tracking-wider ink-muted mb-2">
-                04 · Open Price Index
-              </div>
-              <h3 className="text-[15px] font-semibold ink-primary mb-1.5">
-                Auditable Transparency
-              </h3>
-              <p className="text-[13px] ink-secondary leading-relaxed">
-                Through the Data tab, Daam publishes structured, anonymized, aggregate pricing
-                snapshots in JSON and CSV so researchers, developers, and consumers can
-                independently verify category price movements over time.
-              </p>
-            </div>
-          </div>
-        </div>
+					<Separator />
 
-        {/* Core Operating Principles */}
-        <div className="space-y-3">
-          <h2 className="text-[18px] font-bold ink-primary">Core Principles</h2>
-          <div className="grid grid-cols-1 md:grid-cols-3 gap-3.5 text-[13px] leading-relaxed">
-            <div className="subtle-glass rounded-[20px] p-4">
-              <div className="font-semibold ink-primary mb-1">Zero Pay-to-Rank Bias</div>
-              <p className="ink-secondary">
-                Search results and store comparisons are ordered strictly by objective criteria
-                (lowest price, availability, or your selected sort)—never by paid placement.
-              </p>
-            </div>
-            <div className="subtle-glass rounded-[20px] p-4">
-              <div className="font-semibold ink-primary mb-1">Privacy by Architecture</div>
-              <p className="ink-secondary">
-                Shopping research should never require surrendering your browsing history. Daam runs
-                local-first with zero third-party ad trackers.
-              </p>
-            </div>
-            <div className="subtle-glass rounded-[20px] p-4">
-              <div className="font-semibold ink-primary mb-1">Direct-to-Retailer Checkout</div>
-              <p className="ink-secondary">
-                Daam never sits in the middle of your payments or orders. When you are ready to
-                buy, you check out directly on the official retailer’s website or app.
-              </p>
-            </div>
-          </div>
-        </div>
+					<section className="flex flex-col gap-4">
+						<h2 className="text-lg font-semibold text-ink">How Daam Works</h2>
+						<div className="grid grid-cols-1 gap-4 sm:grid-cols-2">
+							<div className="rounded-2xl border border-hairline bg-surface-subtle/60 p-5">
+								<p className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+									01 · Multi-Vertical Search
+								</p>
+								<h3 className="mt-1.5 text-sm font-semibold text-ink">
+									Unified Catalog Lookup
+								</h3>
+								<p className="mt-1.5 text-sm leading-relaxed text-ink-secondary">
+									Search across E-commerce, Quick Commerce, Pharmacy, and Diagnostic Lab
+									Tests from one place using canonical store identifiers and observed
+									listings.
+								</p>
+							</div>
 
-        {/* Legal Role & True Nature Disclosure */}
-        <div className="subtle-glass rounded-[22px] p-6 space-y-3.5">
-          <h2 className="text-[16px] font-bold ink-primary">
-            Role &amp; Platform Disclosure (True Nature of Service)
-          </h2>
-          <ul className="space-y-2.5 text-[13px] ink-secondary leading-relaxed list-disc pl-5">
-            <li>
-              <strong className="ink-primary font-semibold">
-                Independent Discovery Utility, Not a Seller:
-              </strong>{' '}
-              Daam operates strictly as a price-discovery and search aggregation tool. Daam does not
-              sell, stock, manufacture, ship, dispense, or fulfill any physical goods,
-              pharmaceuticals, or diagnostic lab services listed on the platform.
-            </li>
-            <li>
-              <strong className="ink-primary font-semibold">
-                Third-Party Fulfillment &amp; Liability:
-              </strong>{' '}
-              All purchases, payments, deliveries, warranties, returns, cancellations, medical
-              prescription checks (for pharmacy items), and clinical sample collections (for
-              diagnostic tests) take place exclusively with the respective third-party retailer and
-              are governed by their terms and policies.
-            </li>
-            <li>
-              <strong className="ink-primary font-semibold">
-                Dynamic Pricing &amp; Availability:
-              </strong>{' '}
-              Online prices, shipping fees, coupon eligibility, and inventory fluctuate rapidly and
-              vary by PIN code. While Daam aims to present accurate, up-to-date comparisons, the
-              final payable amount is always confirmed by the retailer at checkout.
-            </li>
-            <li>
-              <strong className="ink-primary font-semibold">
-                Trademarks &amp; Non-Affiliation:
-              </strong>{' '}
-              All retailer names, brand marks, product names, and logos remain the property of their
-              respective owners and are used strictly for factual product identification and
-              comparison. Unless explicitly stated otherwise, Daam is not affiliated with, endorsed
-              by, or sponsored by any listed merchant.
-            </li>
-          </ul>
-        </div>
+							<div className="rounded-2xl border border-hairline bg-surface-subtle/60 p-5">
+								<p className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+									02 · Fake-Discount Detection
+								</p>
+								<h3 className="mt-1.5 text-sm font-semibold text-ink">
+									Write-on-Change Price History
+								</h3>
+								<p className="mt-1.5 text-sm leading-relaxed text-ink-secondary">
+									Every tracked price change is recorded with timestamps so you can
+									compare today&apos;s deal price against observed historical lows,
+									medians, and inflated MRPs.
+								</p>
+							</div>
 
-        <div className="pt-4 border-t hairline-border flex flex-wrap items-center justify-between gap-4">
-          <div className="text-[13px] ink-secondary">
-            For contact:{' '}
-            <a
-              href="mailto:support.daam@gmail.com"
-              className="font-medium ink-primary hover:underline"
-            >
-              support.daam@gmail.com
-            </a>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5">
-            <Link
-              href="/privacy"
-              className="btn-light-pill h-[38px] px-4 text-[12.5px] no-underline"
-            >
-              Read Privacy Policy
-            </Link>
-            <Link href="/search" className="btn-dark-pill h-[38px] px-5 text-[12.5px] no-underline">
-              Start Searching →
-            </Link>
-          </div>
-        </div>
-      </div>
-    </main>
-  );
+							<div className="rounded-2xl border border-hairline bg-surface-subtle/60 p-5">
+								<p className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+									03 · Privacy by Architecture
+								</p>
+								<h3 className="mt-1.5 text-sm font-semibold text-ink">
+									Zero Accounts, Zero Ad Tracking
+								</h3>
+								<p className="mt-1.5 text-sm leading-relaxed text-ink-secondary">
+									Daam works without user accounts, login walls, or personal browsing
+									profiles. Private checkout, cart, order, and prescription pages are
+									strictly excluded.
+								</p>
+							</div>
+
+							<div className="rounded-2xl border border-hairline bg-surface-subtle/60 p-5">
+								<p className="text-xs font-semibold uppercase tracking-wider text-ink-muted">
+									04 · Open Price Index
+								</p>
+								<h3 className="mt-1.5 text-sm font-semibold text-ink">
+									Publicly Auditable Data
+								</h3>
+								<p className="mt-1.5 text-sm leading-relaxed text-ink-secondary">
+									Inspect live catalog metrics, preview recent observations, and
+									download structured JSON or CSV samples directly from the Open Data
+									page.
+								</p>
+							</div>
+						</div>
+					</section>
+
+					<Separator />
+
+					<div className="flex flex-wrap items-center justify-between gap-4">
+						<a
+							href={REPO_URL}
+							target="_blank"
+							rel="noopener noreferrer"
+							className="text-sm font-medium text-ink underline-offset-4 hover:underline"
+						>
+							View source on GitHub →
+						</a>
+						<div className="flex flex-wrap items-center gap-2.5">
+							<Button asChild variant="outline">
+								<Link href="/data">Inspect Open Data</Link>
+							</Button>
+							<Button asChild>
+								<Link href="/search">Explore Live Search</Link>
+							</Button>
+						</div>
+					</div>
+				</CardContent>
+			</Card>
+		</main>
+	);
 }
-
