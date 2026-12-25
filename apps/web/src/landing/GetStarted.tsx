@@ -49,7 +49,7 @@ const SETUP_STEPS: readonly SetupStep[] = [
 
 export function GetStarted() {
 	return (
-		<section id="get-started" aria-labelledby="get-started-title" className="bg-canvas px-6 pb-24 sm:px-10">
+		<section id="get-started" aria-labelledby="get-started-title" className="scroll-mt-28 bg-canvas px-6 pb-24 sm:px-10">
 			<div className="grid gap-10 rounded-[2rem] bg-primary p-7 text-on-primary shadow-modal sm:p-10 lg:grid-cols-[1fr_1.1fr] lg:gap-16 lg:p-14">
 				<div className="flex flex-col">
 					<p className="text-sm font-semibold uppercase tracking-[0.14em] text-on-primary/60">

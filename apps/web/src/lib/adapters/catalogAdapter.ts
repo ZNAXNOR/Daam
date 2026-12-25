@@ -176,9 +176,12 @@ export interface VerdictBadgeProps {
 }
 
 const VERDICT_TONE_CLASSES: Record<VerdictBadgeProps["tone"], string> = {
-	positive: "border-positive/25 bg-positive/10 text-positive",
-	warning: "border-warning/25 bg-warning/10 text-warning",
-	negative: "border-negative/25 bg-negative/10 text-negative",
+	positive:
+		"border-positive/30 bg-positive/12 text-positive dark:border-positive/35 dark:bg-positive/15",
+	warning:
+		"border-warning/30 bg-warning/12 text-warning dark:border-warning/35 dark:bg-warning/15",
+	negative:
+		"border-negative/30 bg-negative/12 text-negative dark:border-negative/35 dark:bg-negative/15",
 	neutral: "border-hairline bg-surface-subtle text-ink-secondary",
 };
 

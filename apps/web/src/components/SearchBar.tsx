@@ -236,7 +236,9 @@ export function SearchBar({
 												else onSubmit(p.name);
 											}}
 											className={`w-full px-4 py-2.5 rounded-full flex items-center justify-between transition text-left cursor-pointer ${
-												isHighlighted ? "bg-black/5" : "hover:bg-black/5"
+												isHighlighted
+													? "bg-black/5 dark:bg-white/10"
+													: "hover:bg-black/5 dark:hover:bg-white/10"
 											}`}
 										>
 											<span className="min-w-0">

@@ -56,7 +56,7 @@ export function Faq() {
 		<section
 			id="faq"
 			aria-labelledby="faq-title"
-			className="bg-canvas px-6 py-24 text-ink sm:px-10 lg:py-32"
+			className="scroll-mt-28 bg-canvas px-6 py-24 text-ink sm:px-10 lg:py-32"
 		>
 			<div className="grid gap-10 lg:grid-cols-[1fr_1.6fr] lg:gap-16">
 				<div>

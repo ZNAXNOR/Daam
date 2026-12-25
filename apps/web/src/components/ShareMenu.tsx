@@ -159,7 +159,7 @@ export function ShareMenu({
 						type="button"
 						role="menuitem"
 						onClick={() => void handleCopyLink()}
-						className="w-full h-[34px] px-3 rounded-full flex items-center gap-2.5 text-[12.5px] font-medium ink-primary hover:bg-black/5 transition cursor-pointer"
+						className="w-full h-[34px] px-3 rounded-full flex items-center gap-2.5 text-[12.5px] font-medium ink-primary hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
 					>
 						{copiedLink ? (
 							<>
@@ -183,7 +183,7 @@ export function ShareMenu({
 						type="button"
 						role="menuitem"
 						onClick={handleShareWhatsApp}
-						className="w-full h-[34px] px-3 rounded-full flex items-center gap-2.5 text-[12.5px] font-medium ink-primary hover:bg-black/5 transition cursor-pointer"
+						className="w-full h-[34px] px-3 rounded-full flex items-center gap-2.5 text-[12.5px] font-medium ink-primary hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
 					>
 						<svg className="w-3.5 h-3.5 ink-secondary shrink-0" fill="none" stroke="currentColor" strokeWidth={1.9} viewBox="0 0 24 24" aria-hidden="true">
 							<path strokeLinecap="round" strokeLinejoin="round" d="M21 11.5a8.4 8.4 0 01-12.5 7.3L3 20l1.3-5.3A8.4 8.4 0 1121 11.5z" />
@@ -195,7 +195,7 @@ export function ShareMenu({
 						type="button"
 						role="menuitem"
 						onClick={handleShareX}
-						className="w-full h-[34px] px-3 rounded-full flex items-center gap-2.5 text-[12.5px] font-medium ink-primary hover:bg-black/5 transition cursor-pointer"
+						className="w-full h-[34px] px-3 rounded-full flex items-center gap-2.5 text-[12.5px] font-medium ink-primary hover:bg-black/5 dark:hover:bg-white/10 transition cursor-pointer"
 					>
 						<svg className="w-3.5 h-3.5 ink-secondary shrink-0" fill="currentColor" viewBox="0 0 24 24" aria-hidden="true">
 							<path d="M18.244 2H21.5l-7.11 8.126L22.75 22h-6.54l-5.12-6.695L5.23 22H1.97l7.61-8.698L1.5 2h6.71l4.63 6.122L18.244 2zm-1.14 18.04h1.804L7.23 3.857H5.294L17.104 20.04z" />

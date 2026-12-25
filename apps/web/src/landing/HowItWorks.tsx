@@ -85,7 +85,7 @@ export function HowItWorks() {
 		<section
 			id="how-it-works"
 			aria-labelledby="how-it-works-title"
-			className="bg-canvas px-6 py-24 text-ink sm:px-10 lg:py-32"
+			className="scroll-mt-28 bg-canvas px-6 py-24 text-ink sm:px-10 lg:py-32"
 		>
 			<p className="text-sm font-semibold uppercase tracking-[0.14em] text-ink-secondary">
 				How it works

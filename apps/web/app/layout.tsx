@@ -32,15 +32,36 @@ export const metadata: Metadata = {
 };
 
 export const viewport: Viewport = {
-	themeColor: "#f4f5f7",
+	themeColor: "#d5dce6",
 };
+
+const themeInitScript = `
+(() => {
+  try {
+    const savedTheme = localStorage.getItem('daam-theme');
+    if (savedTheme === 'dark' || savedTheme === 'light') {
+      document.documentElement.dataset.theme = savedTheme;
+    } else {
+      const prefersDark = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches;
+      document.documentElement.dataset.theme = prefersDark ? 'dark' : 'light';
+    }
+  } catch (_) {
+    document.documentElement.dataset.theme = 'light';
+  }
+})();
+`;
 
 export default function RootLayout({ children }: { children: ReactNode }) {
 	return (
 		<html
 			lang="en"
+			data-theme="light"
+			suppressHydrationWarning
 			className={`${openSans.variable} ${inter.variable} ${playfairDisplay.variable}`}
 		>
+			<head>
+				<script dangerouslySetInnerHTML={{ __html: themeInitScript }} />
+			</head>
 			<body className="flex min-h-screen flex-col bg-canvas font-sans text-ink antialiased">
 				<SiteHeader />
 				<div className="flex flex-1 flex-col">{children}</div>

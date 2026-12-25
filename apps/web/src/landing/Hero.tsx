@@ -5,7 +5,7 @@ export function Hero() {
 	return (
 		<section
 			id="top"
-			className="relative isolate flex min-h-[calc(100svh-4rem)] flex-col overflow-x-clip bg-canvas-glow text-ink [--gutter:1.5rem] sm:[--gutter:2.5rem]"
+			className="relative isolate flex min-h-[calc(100svh-5.5rem)] flex-col overflow-x-clip bg-canvas-glow text-ink [--gutter:1.5rem] sm:[--gutter:2.5rem]"
 		>
 			<div className="mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 items-center gap-12 px-(--gutter) pt-6 pb-12 sm:pt-10 lg:grid-cols-[minmax(0,3fr)_minmax(0,1fr)] lg:gap-10">
 				{/* 75% Text Column */}

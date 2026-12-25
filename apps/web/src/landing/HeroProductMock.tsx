@@ -57,14 +57,14 @@ function HeadphonesArt() {
 		<svg viewBox="0 0 120 120" className="h-28 w-28" fill="none" aria-hidden="true">
 			<path
 				d="M24 70V58a36 36 0 0 1 72 0v12"
-				stroke="#15171c"
+				stroke="var(--color-ink)"
 				strokeWidth="6"
 				strokeLinecap="round"
 			/>
-			<rect x="14" y="64" width="22" height="38" rx="10" fill="#15171c" />
-			<rect x="84" y="64" width="22" height="38" rx="10" fill="#15171c" />
-			<rect x="20" y="72" width="6" height="22" rx="3" fill="#aeb4be" />
-			<rect x="94" y="72" width="6" height="22" rx="3" fill="#aeb4be" />
+			<rect x="14" y="64" width="22" height="38" rx="10" fill="var(--color-ink)" />
+			<rect x="84" y="64" width="22" height="38" rx="10" fill="var(--color-ink)" />
+			<rect x="20" y="72" width="6" height="22" rx="3" fill="var(--color-ink-muted)" />
+			<rect x="94" y="72" width="6" height="22" rx="3" fill="var(--color-ink-muted)" />
 		</svg>
 	);
 }
@@ -128,7 +128,7 @@ export function HeroProductMock({ className = "" }: { className?: string }) {
 							<path
 								d={sparklinePath(EXAMPLE_PRICES)}
 								fill="none"
-								stroke="#15171c"
+								stroke="var(--color-ink)"
 								strokeWidth="2.5"
 								strokeLinecap="round"
 								strokeLinejoin="round"
