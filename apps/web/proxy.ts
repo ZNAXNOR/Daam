@@ -1,7 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server";
 import { getNeonAuth, isNeonAuthConfigured } from "@/src/lib/auth/server";
 
-const PROTECTED_PREFIXES: readonly string[] = ["/profile"];
+const PROTECTED_PREFIXES: readonly string[] = ["/profile", "/data"];
 
 export function proxy(request: NextRequest) {
 	if (!isNeonAuthConfigured()) {

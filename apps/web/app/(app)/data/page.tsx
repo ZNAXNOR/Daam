@@ -1,7 +1,9 @@
-﻿import { count, countDistinct } from "drizzle-orm";
+﻿import { redirect } from "next/navigation";
+import { count, countDistinct } from "drizzle-orm";
 import { db } from "@/src/db";
 import { searchCatalogProducts } from "@/src/db/queries";
 import { priceHistory, products } from "@/src/db/schema";
+import { getCurrentUser } from "@/src/lib/auth/server";
 import { OpenDataView } from "@/src/components/data/OpenDataView";
 
 export const dynamic = "force-dynamic";
@@ -9,6 +11,11 @@ export const dynamic = "force-dynamic";
 const SAMPLE_LIMIT = 10;
 
 export default async function DataPage() {
+	const user = await getCurrentUser();
+	if (!user) {
+		redirect("/auth/sign-in?callbackUrl=/data");
+	}
+
 	const [productCounts, snapshotCounts, marketplaceCounts, recentProducts] =
 		await Promise.all([
 			db.select({ count: count() }).from(products),

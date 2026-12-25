@@ -20,10 +20,10 @@ export interface AuthFormProps {
 }
 
 function sanitizeCallbackUrl(raw: string | null): string {
-	if (!raw) return "/search";
+	if (!raw) return "/";
 	const trimmed = raw.trim();
 	if (!trimmed.startsWith("/") || trimmed.startsWith("//") || trimmed.startsWith("/\\")) {
-		return "/search";
+		return "/";
 	}
 	return trimmed;
 }
@@ -175,8 +175,8 @@ export function AuthForm({ mode }: AuthFormProps) {
 	};
 
 	const alternateHref = isSignUp
-		? `/auth/sign-in${callbackUrl !== "/search" ? `?callbackUrl=${encodeURIComponent(callbackUrl)}` : ""}`
-		: `/auth/sign-up${callbackUrl !== "/search" ? `?callbackUrl=${encodeURIComponent(callbackUrl)}` : ""}`;
+		? `/auth/sign-in${callbackUrl !== "/" ? `?callbackUrl=${encodeURIComponent(callbackUrl)}` : ""}`
+		: `/auth/sign-up${callbackUrl !== "/" ? `?callbackUrl=${encodeURIComponent(callbackUrl)}` : ""}`;
 
 	return (
 		<main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-6 py-12 sm:py-16">

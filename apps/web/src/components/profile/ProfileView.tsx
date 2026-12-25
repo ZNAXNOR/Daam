@@ -4,7 +4,9 @@ import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
+	ArrowLeft,
 	CheckCircle2,
+	KeyRound,
 	Laptop,
 	LogOut,
 	Puzzle,
@@ -18,15 +20,7 @@ import {
 } from "@/src/lib/extension";
 import { Badge } from "@/src/components/ui/badge";
 import { Button } from "@/src/components/ui/button";
-import {
-	Card,
-	CardContent,
-	CardDescription,
-	CardHeader,
-	CardTitle,
-} from "@/src/components/ui/card";
 import { Input } from "@/src/components/ui/input";
-import { Separator } from "@/src/components/ui/separator";
 import { Skeleton } from "@/src/components/ui/skeleton";
 
 export interface ProfileInitialUser {
@@ -122,13 +116,13 @@ function ProfileAvatar({
 				alt={name || email}
 				referrerPolicy="no-referrer"
 				onError={() => setImgFailed(true)}
-				className="size-16 rounded-full object-cover shrink-0 ring-1 ring-hairline-strong"
+				className="size-16 rounded-full object-cover shrink-0 shadow-md ring-[3px] ring-white dark:ring-[#16171b]"
 			/>
 		);
 	}
 
 	return (
-		<div className="flex size-16 shrink-0 items-center justify-center rounded-full border border-hairline-strong bg-surface-subtle text-lg font-semibold tracking-wide text-ink">
+		<div className="flex size-16 shrink-0 items-center justify-center rounded-full bg-[#0c0d10] text-lg font-semibold tracking-wide text-white shadow-md ring-[3px] ring-white dark:bg-[#272a34] dark:ring-[#16171b]">
 			{getInitials(name, email)}
 		</div>
 	);
@@ -139,6 +133,7 @@ export function ProfileView({ initialUser, currentSessionId }: ProfileViewProps)
 	const { refetch: refetchSession } = authClient.useSession();
 
 	const [user, setUser] = useState<ProfileInitialUser>(initialUser);
+	const [isEditingName, setIsEditingName] = useState(false);
 	const [nameInput, setNameInput] = useState(initialUser.name);
 	const [isSavingProfile, setIsSavingProfile] = useState(false);
 	const [profileMessage, setProfileMessage] = useState<{
@@ -219,6 +214,12 @@ export function ProfileView({ initialUser, currentSessionId }: ProfileViewProps)
 		void detectDaamExtension().then(setExtensionStatus);
 	}, [loadAccounts, loadSessions]);
 
+	const handleToggleEdit = () => {
+		setProfileMessage(null);
+		setNameInput(user.name);
+		setIsEditingName((prev) => !prev);
+	};
+
 	const handleProfileSave = async (e: FormEvent<HTMLFormElement>) => {
 		e.preventDefault();
 		setProfileMessage(null);
@@ -240,7 +241,8 @@ export function ProfileView({ initialUser, currentSessionId }: ProfileViewProps)
 			}
 
 			setUser((prev) => ({ ...prev, name: trimmed }));
-			setProfileMessage({ type: "success", text: "Profile updated." });
+			setIsEditingName(false);
+			setProfileMessage({ type: "success", text: "Display name updated." });
 			await refetchSession();
 			router.refresh();
 		} catch (err) {
@@ -371,314 +373,366 @@ export function ProfileView({ initialUser, currentSessionId }: ProfileViewProps)
 	const otherSessionsCount = sessions.filter((s) => s.id !== currentSessionId).length;
 
 	return (
-		<main className="mx-auto w-full max-w-4xl flex-1 px-6 py-8 sm:px-10 sm:py-12">
-			<div className="mb-8 flex flex-wrap items-end justify-between gap-4">
-				<div>
-					<h1 className="font-display text-4xl font-semibold tracking-[-0.025em] text-ink">
-						Account &amp; Security
-					</h1>
-					<p className="mt-1.5 text-sm text-ink-secondary">
-						Manage your Daam profile, connected sign-in methods, and active sessions.
-					</p>
-				</div>
-				<Button
-					type="button"
-					variant="outline"
-					onClick={() => void handleSignOut()}
-					disabled={isSigningOut}
+		<main className="mx-auto w-full max-w-[1380px] flex-1 px-5 sm:px-8 pt-2 pb-16">
+			<div className="mb-5 flex flex-wrap items-center justify-between gap-4">
+				<Link
+					href="/"
+					className="btn-light-pill h-[38px] px-4 text-[13px] font-medium no-underline"
 				>
-					<LogOut className="size-4" aria-hidden="true" />
-					<span>{isSigningOut ? "Signing out…" : "Sign out"}</span>
-				</Button>
+					<ArrowLeft className="size-4" aria-hidden="true" />
+					<span>Back to Search</span>
+				</Link>
 			</div>
 
-			<div className="flex flex-col gap-6">
-				{/* 1. Account Overview */}
-				<Card>
-					<CardHeader className="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
-						<div className="flex items-center gap-4 min-w-0">
+			<div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+				{/* Left 4 Columns: Identity Pass + Connected Sign-in Methods + Extension Status */}
+				<div className="lg:col-span-4 space-y-6">
+					{/* 1. Identity Pass Card */}
+					<section className="liquid-glass rounded-[28px] p-6 relative overflow-hidden">
+						<div className="h-20 -mx-6 -mt-6 mb-4 px-6 pt-4 flex items-start justify-between bg-gradient-to-br from-[#0c0d10] to-[#2a2d37] dark:from-[#16181f] dark:to-[#262934]">
+							<span className="inline-flex items-center gap-1.5 bg-white/15 text-white text-[10.5px] font-semibold tracking-wider px-3 py-1 rounded-full border border-white/20">
+								<span className="size-1.5 rounded-full bg-[#4ade80]" />
+								DAAM ACCOUNT
+							</span>
+							<button
+								type="button"
+								onClick={handleToggleEdit}
+								className="bg-white text-[#0c0d10] rounded-full px-3.5 py-1 text-[11.5px] font-semibold transition hover:opacity-90 cursor-pointer"
+							>
+								{isEditingName ? "Close" : "Edit Profile"}
+							</button>
+						</div>
+
+						<div className="flex items-end justify-start -mt-11 mb-3 px-1">
 							<ProfileAvatar
 								key={user.image ?? user.id}
 								imageUrl={user.image}
 								name={user.name}
 								email={user.email}
 							/>
-							<div className="min-w-0">
-								<CardTitle className="text-xl truncate">
-									{user.name || "Daam Member"}
-								</CardTitle>
-								<CardDescription className="truncate">{user.email}</CardDescription>
-								<div className="mt-2 flex flex-wrap items-center gap-2">
-									<Badge
-										variant={user.emailVerified ? "outline" : "secondary"}
-										className={
-											user.emailVerified
-												? "border-positive/30 bg-positive/12 text-positive dark:border-positive/35 dark:bg-positive/15"
-												: undefined
-										}
-									>
-										{user.emailVerified ? "Verified" : "Unverified"}
-									</Badge>
-									{user.createdAt && (
-										<span className="text-xs text-ink-muted">
-											Member since {formatDate(user.createdAt)}
-										</span>
-									)}
-								</div>
-							</div>
 						</div>
 
-						<div className="flex flex-wrap items-center gap-1.5">
-							{accountsLoading ? (
-								<Skeleton className="h-6 w-24 rounded-full" />
-							) : accountsError ? null : (
-								accounts.map((acc) => (
-									<Badge key={acc.id} variant="outline">
-										{formatProviderLabel(acc.providerId)}
-									</Badge>
-								))
-							)}
-						</div>
-					</CardHeader>
-				</Card>
-
-				{/* 2. Edit Profile */}
-				<Card>
-					<CardHeader>
-						<CardTitle className="text-lg">Profile Details</CardTitle>
-						<CardDescription>
-							Update the display name shown in your Daam header.
-						</CardDescription>
-					</CardHeader>
-					<CardContent>
-						<form
-							onSubmit={handleProfileSave}
-							className="flex flex-col gap-4 sm:flex-row sm:items-end"
-							noValidate
-						>
-							<div className="flex flex-1 flex-col gap-1.5">
-								<label
-									htmlFor="profile-name"
-									className="text-xs font-semibold uppercase tracking-wider text-ink-secondary"
+						<div className="px-1">
+							<h1 className="text-[20px] font-bold ink-primary leading-tight truncate">
+								{user.name || "Daam Member"}
+							</h1>
+							<p className="text-[13px] font-medium ink-secondary mt-0.5 truncate">
+								{user.email}
+							</p>
+							<div className="mt-2.5 flex flex-wrap items-center gap-2">
+								<Badge
+									variant={user.emailVerified ? "outline" : "secondary"}
+									className={
+										user.emailVerified
+											? "border-positive/30 bg-positive/12 text-positive dark:border-positive/35 dark:bg-positive/15"
+											: undefined
+									}
 								>
-									Display Name
-								</label>
-								<Input
-									id="profile-name"
-									type="text"
-									value={nameInput}
-									onChange={(e) => setNameInput(e.target.value)}
-									placeholder="Your name"
-									disabled={isSavingProfile}
-									required
-								/>
+									{user.emailVerified ? "Verified" : "Unverified"}
+								</Badge>
+								{user.createdAt && (
+									<span className="text-xs ink-muted">
+										Joined {formatDate(user.createdAt)}
+									</span>
+								)}
 							</div>
-							<Button type="submit" disabled={isSavingProfile}>
-								{isSavingProfile ? "Saving…" : "Save name"}
-							</Button>
-						</form>
+						</div>
 
-						{profileMessage && (
+						{profileMessage && !isEditingName && (
 							<p
 								role={profileMessage.type === "error" ? "alert" : "status"}
-								className={`mt-3 text-sm ${
+								className={`mt-3 px-1 text-xs font-medium ${
 									profileMessage.type === "error" ? "text-negative" : "text-positive"
 								}`}
 							>
 								{profileMessage.text}
 							</p>
 						)}
-					</CardContent>
-				</Card>
 
-				{/* 3. Security & Active Sessions */}
-				<Card>
-					<CardHeader>
-						<div className="flex items-center gap-2">
-							<ShieldCheck className="size-5 text-ink-secondary" aria-hidden="true" />
-							<CardTitle className="text-lg">Security &amp; Active Sessions</CardTitle>
-						</div>
-						<CardDescription>
-							Review your sign-in credentials and devices currently signed in.
-						</CardDescription>
-					</CardHeader>
-					<CardContent className="flex flex-col gap-6">
-						{/* Password Section */}
-						<div>
-							<h2 className="text-sm font-semibold text-ink">Password</h2>
-							{accountsLoading ? (
-								<div className="mt-3 space-y-2.5">
-									<Skeleton className="h-10 w-full rounded-full" />
-									<Skeleton className="h-10 w-full rounded-full" />
-								</div>
-							) : accountsError ? (
-								<div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-negative/30 bg-negative/10 px-4 py-3 text-sm text-negative">
-									<span>{accountsError}</span>
-									<Button
-										type="button"
-										size="sm"
-										variant="outline"
-										onClick={() => void loadAccounts()}
-									>
-										Retry
-									</Button>
-								</div>
-							) : hasCredentialAccount ? (
-								<form
-									onSubmit={handlePasswordChange}
-									className="mt-3 flex flex-col gap-3.5"
-									noValidate
-								>
-									<p className="text-xs text-ink-secondary">
-										Other active devices will be signed out when you change your password.
-									</p>
-									<div className="grid gap-3 sm:grid-cols-3">
-										<Input
-											type="password"
-											value={currentPassword}
-											onChange={(e) => setCurrentPassword(e.target.value)}
-											placeholder="Current password"
-											autoComplete="current-password"
-											disabled={isChangingPassword}
-											required
-										/>
-										<Input
-											type="password"
-											value={newPassword}
-											onChange={(e) => setNewPassword(e.target.value)}
-											placeholder="New password (8+ chars)"
-											autoComplete="new-password"
-											minLength={8}
-											disabled={isChangingPassword}
-											required
-										/>
-										<Input
-											type="password"
-											value={confirmPassword}
-											onChange={(e) => setConfirmPassword(e.target.value)}
-											placeholder="Confirm new password"
-											autoComplete="new-password"
-											minLength={8}
-											disabled={isChangingPassword}
-											required
-										/>
-									</div>
-									<div className="flex flex-wrap items-center gap-3">
-										<Button type="submit" disabled={isChangingPassword}>
-											{isChangingPassword ? "Updating…" : "Update password"}
-										</Button>
-										{passwordMessage && (
-											<span
-												role={passwordMessage.type === "error" ? "alert" : "status"}
-												className={`text-sm ${
-													passwordMessage.type === "error"
-														? "text-negative"
-														: "text-positive"
-												}`}
-											>
-												{passwordMessage.text}
-											</span>
-										)}
-									</div>
-								</form>
-							) : (
-								<p className="mt-2 text-sm text-ink-secondary">
-									Password management is handled through Google Sign-In.
-								</p>
-							)}
-						</div>
-
-						<Separator />
-
-						{/* Active Sessions */}
-						<div>
-							<div className="flex flex-wrap items-center justify-between gap-3">
+						{isEditingName && (
+							<form
+								onSubmit={handleProfileSave}
+								className="pt-4 mt-4 border-t hairline-border space-y-3"
+								noValidate
+							>
 								<div>
-									<h2 className="text-sm font-semibold text-ink">Active Sessions</h2>
-									<p className="text-xs text-ink-secondary">
-										Devices with an active session for this account.
-									</p>
-								</div>
-								<div className="flex items-center gap-2">
-									<Button
-										type="button"
-										size="sm"
-										variant="ghost"
-										onClick={() => void loadSessions()}
-										disabled={sessionsLoading}
+									<label
+										htmlFor="profile-name"
+										className="block text-[11.5px] font-medium ink-secondary mb-1.5"
 									>
-										<RefreshCw className="size-3.5" aria-hidden="true" />
-										<span>Refresh</span>
-									</Button>
-									{otherSessionsCount > 0 && (
-										<Button
-											type="button"
-											size="sm"
-											variant="outline"
-											onClick={() => void handleRevokeOtherSessions()}
-											disabled={isRevokingOthers}
-										>
-											{isRevokingOthers ? "Signing out…" : "Sign out other devices"}
-										</Button>
-									)}
+										Display Name
+									</label>
+									<Input
+										id="profile-name"
+										type="text"
+										value={nameInput}
+										onChange={(e) => setNameInput(e.target.value)}
+										placeholder="Your name"
+										disabled={isSavingProfile}
+										required
+									/>
+								</div>
+
+								{profileMessage && (
+									<p
+										role={profileMessage.type === "error" ? "alert" : "status"}
+										className={`text-xs font-medium ${
+											profileMessage.type === "error"
+												? "text-negative"
+												: "text-positive"
+										}`}
+									>
+										{profileMessage.text}
+									</p>
+								)}
+
+								<div className="flex items-center justify-end gap-2 pt-1">
+									<button
+										type="button"
+										onClick={handleToggleEdit}
+										className="btn-light-pill h-[34px] px-4 text-[12px]"
+									>
+										Cancel
+									</button>
+									<button
+										type="submit"
+										disabled={isSavingProfile}
+										className="btn-dark-pill h-[34px] px-4 text-[12px] disabled:opacity-50"
+									>
+										{isSavingProfile ? "Saving…" : "Save"}
+									</button>
+								</div>
+							</form>
+						)}
+
+						{/* 3-Column Stats Row */}
+						<div className="grid grid-cols-3 gap-2 pt-4 mt-4 border-t hairline-border text-center">
+							<div className="subtle-glass rounded-[16px] py-2.5 px-2">
+								<div className="text-[17px] font-bold ink-primary">
+									{sessionsLoading ? "—" : sessions.length}
+								</div>
+								<div className="text-[11px] font-medium ink-secondary">Sessions</div>
+							</div>
+							<div className="subtle-glass rounded-[16px] py-2.5 px-2">
+								<div className="text-[17px] font-bold ink-primary">
+									{accountsLoading ? "—" : accounts.length}
+								</div>
+								<div className="text-[11px] font-medium ink-secondary">Methods</div>
+							</div>
+							<div className="subtle-glass rounded-[16px] py-2.5 px-2">
+								<div className="text-[17px] font-bold ink-primary">
+									{extensionStatus === null
+										? "—"
+										: extensionStatus.installed
+											? "On"
+											: "Off"}
+								</div>
+								<div className="text-[11px] font-medium ink-secondary">Extension</div>
+							</div>
+						</div>
+					</section>
+
+					{/* 2. Connected Sign-in Methods */}
+					<section className="liquid-glass rounded-[28px] p-6">
+						<div className="flex items-center justify-between pb-4 mb-4 border-b hairline-border">
+							<div>
+								<h2 className="text-[16px] font-semibold ink-primary">
+									Sign-in Methods
+								</h2>
+								<p className="text-[12.5px] ink-secondary font-normal mt-0.5">
+									Providers linked to your Neon Auth account.
+								</p>
+							</div>
+						</div>
+
+						{accountsLoading ? (
+							<div className="space-y-2">
+								<Skeleton className="h-10 w-full rounded-2xl" />
+								<Skeleton className="h-10 w-full rounded-2xl" />
+							</div>
+						) : accountsError ? (
+							<div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl border border-negative/30 bg-negative/10 px-3.5 py-2.5 text-xs text-negative">
+								<span>{accountsError}</span>
+								<Button
+									type="button"
+									size="sm"
+									variant="outline"
+									onClick={() => void loadAccounts()}
+								>
+									Retry
+								</Button>
+							</div>
+						) : accounts.length === 0 ? (
+							<p className="text-xs ink-secondary">No sign-in methods found.</p>
+						) : (
+							<div className="flex flex-wrap gap-2">
+								{accounts.map((acc) => (
+									<Badge key={acc.id} variant="outline" className="px-3 py-1">
+										{formatProviderLabel(acc.providerId)}
+									</Badge>
+								))}
+							</div>
+						)}
+
+						<div className="pt-4 mt-5 border-t hairline-border">
+							<Button
+								type="button"
+								variant="outline"
+								onClick={() => void handleSignOut()}
+								disabled={isSigningOut}
+								className="w-full"
+							>
+								<LogOut className="size-4" aria-hidden="true" />
+								<span>{isSigningOut ? "Signing out…" : "Sign out"}</span>
+							</Button>
+						</div>
+					</section>
+
+					{/* 3. Browser Extension Status */}
+					<section className="liquid-glass rounded-[28px] p-6">
+						<div className="flex items-start justify-between gap-3">
+							<div className="flex items-center gap-2.5">
+								<Puzzle className="size-4 shrink-0 ink-secondary" aria-hidden="true" />
+								<div>
+									<h2 className="text-[16px] font-semibold ink-primary">
+										Browser Extension
+									</h2>
+									<p className="text-[12.5px] ink-secondary mt-0.5">
+										{extensionStatus === null
+											? "Checking browser status…"
+											: extensionStatus.installed
+												? `Active${extensionStatus.version ? ` (v${extensionStatus.version})` : ""}`
+												: "Not detected in this browser"}
+									</p>
 								</div>
 							</div>
 
-							{sessionsLoading ? (
-								<div className="mt-3 space-y-2.5">
-									<Skeleton className="h-14 w-full rounded-2xl" />
-									<Skeleton className="h-14 w-full rounded-2xl" />
+							{extensionStatus?.installed && (
+								<Badge
+									variant="outline"
+									className="gap-1 shrink-0 border-positive/30 bg-positive/12 text-positive dark:border-positive/35 dark:bg-positive/15"
+								>
+									<CheckCircle2 className="size-3" aria-hidden="true" />
+									Installed
+								</Badge>
+							)}
+						</div>
+
+						<div className="mt-4 flex flex-wrap gap-2">
+							<Button asChild variant="outline" size="sm">
+								<Link href="/">Search</Link>
+							</Button>
+							<Button asChild variant="outline" size="sm">
+								<Link href="/data">Open Data</Link>
+							</Button>
+							{!extensionStatus?.installed && (
+								<Button asChild variant="ghost" size="sm">
+									<Link href="/welcome">Setup Guide</Link>
+								</Button>
+							)}
+						</div>
+					</section>
+				</div>
+
+				{/* Right 8 Columns: Active Devices + Password & Security */}
+				<div className="lg:col-span-8 space-y-6">
+					{/* 1. Active Devices */}
+					<section className="liquid-glass rounded-[28px] p-6">
+						<div className="flex flex-wrap items-center justify-between gap-3 pb-4 mb-5 border-b hairline-border">
+							<div>
+								<div className="flex flex-wrap items-center gap-2.5">
+									<ShieldCheck
+										className="size-5 shrink-0 ink-secondary"
+										aria-hidden="true"
+									/>
+									<h2 className="text-[18px] font-bold ink-primary">Active Devices</h2>
+									{!sessionsLoading && !sessionsError && (
+										<span className="subtle-glass ink-primary px-3 py-0.5 rounded-full text-[11.5px] font-medium">
+											{sessions.length} active
+										</span>
+									)}
 								</div>
-							) : sessionsError ? (
-								<div className="mt-3 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-negative/30 bg-negative/10 px-4 py-3 text-sm text-negative">
-									<span>{sessionsError}</span>
-									<Button
-										type="button"
-										size="sm"
-										variant="outline"
-										onClick={() => void loadSessions()}
-									>
-										Retry
-									</Button>
-								</div>
-							) : sessions.length === 0 ? (
-								<p className="mt-3 text-sm text-ink-secondary">
-									No active sessions found.
+								<p className="text-[13px] ink-secondary font-normal mt-0.5">
+									Manage browsers currently signed in to your Daam account.
 								</p>
-							) : (
-								<ul className="mt-3 flex flex-col gap-2.5">
-									{sessions.map((item) => {
-										const isCurrent = item.id === currentSessionId;
-										return (
-											<li
-												key={item.id}
-												className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-hairline bg-surface-subtle/60 px-4 py-3"
-											>
-												<div className="flex items-center gap-3 min-w-0">
+							</div>
+
+							<div className="flex items-center gap-2">
+								<Button
+									type="button"
+									size="sm"
+									variant="ghost"
+									onClick={() => void loadSessions()}
+									disabled={sessionsLoading}
+								>
+									<RefreshCw className="size-3.5" aria-hidden="true" />
+									<span>Refresh</span>
+								</Button>
+								{otherSessionsCount > 0 && (
+									<button
+										type="button"
+										onClick={() => void handleRevokeOtherSessions()}
+										disabled={isRevokingOthers}
+										className="btn-dark-pill h-[36px] px-4 text-[12px] disabled:opacity-50"
+									>
+										{isRevokingOthers ? "Signing out…" : "Sign out other devices"}
+									</button>
+								)}
+							</div>
+						</div>
+
+						{sessionsLoading ? (
+							<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+								<Skeleton className="h-24 w-full rounded-[22px]" />
+								<Skeleton className="h-24 w-full rounded-[22px]" />
+							</div>
+						) : sessionsError ? (
+							<div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-negative/30 bg-negative/10 px-4 py-3 text-sm text-negative">
+								<span>{sessionsError}</span>
+								<Button
+									type="button"
+									size="sm"
+									variant="outline"
+									onClick={() => void loadSessions()}
+								>
+									Retry
+								</Button>
+							</div>
+						) : sessions.length === 0 ? (
+							<p className="text-sm ink-secondary">No active sessions found.</p>
+						) : (
+							<div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+								{sessions.map((item) => {
+									const isCurrent = item.id === currentSessionId;
+									return (
+										<div
+											key={item.id}
+											className="subtle-glass rounded-[22px] p-4 flex flex-col justify-between gap-3"
+										>
+											<div className="flex items-start justify-between gap-2">
+												<div className="flex items-center gap-2.5 min-w-0">
 													<Laptop
-														className="size-4 shrink-0 text-ink-secondary"
+														className="size-4 shrink-0 ink-secondary"
 														aria-hidden="true"
 													/>
-													<div className="min-w-0">
-														<div className="flex flex-wrap items-center gap-2">
-															<span className="text-sm font-medium text-ink truncate">
-																{formatUserAgent(item.userAgent)}
-															</span>
-															{isCurrent && (
-																<Badge
-																	variant="outline"
-																	className="border-positive/30 bg-positive/12 text-positive dark:border-positive/35 dark:bg-positive/15"
-																>
-																	Current device
-																</Badge>
-															)}
-														</div>
-														<p className="text-xs text-ink-muted">
-															Expires {formatDate(item.expiresAt)}
-														</p>
-													</div>
+													<span className="text-sm font-semibold ink-primary truncate">
+														{formatUserAgent(item.userAgent)}
+													</span>
 												</div>
+												{isCurrent && (
+													<Badge
+														variant="outline"
+														className="shrink-0 border-positive/30 bg-positive/12 text-positive dark:border-positive/35 dark:bg-positive/15"
+													>
+														Current device
+													</Badge>
+												)}
+											</div>
 
+											<div className="flex items-center justify-between gap-2">
+												<span className="text-xs ink-muted">
+													Expires {formatDate(item.expiresAt)}
+												</span>
 												{!isCurrent && (
 													<Button
 														type="button"
@@ -690,56 +744,106 @@ export function ProfileView({ initialUser, currentSessionId }: ProfileViewProps)
 														{revokingId === item.id ? "Revoking…" : "Revoke"}
 													</Button>
 												)}
-											</li>
-										);
-									})}
-								</ul>
-							)}
-						</div>
-					</CardContent>
-				</Card>
+											</div>
+										</div>
+									);
+								})}
+							</div>
+						)}
+					</section>
 
-				{/* 4. Extension Status */}
-				<Card>
-					<CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-						<div className="flex items-center gap-3">
-							<Puzzle className="size-5 shrink-0 text-ink-secondary" aria-hidden="true" />
+					{/* 2. Password & Security */}
+					<section className="liquid-glass rounded-[28px] p-6">
+						<div className="flex items-center gap-2.5 pb-4 mb-4 border-b hairline-border">
+							<KeyRound className="size-4 shrink-0 ink-secondary" aria-hidden="true" />
 							<div>
-								<CardTitle className="text-lg">Browser Extension</CardTitle>
-								<CardDescription>
-									{extensionStatus === null
-										? "Checking browser extension status…"
-										: extensionStatus.installed
-											? `Daam extension detected${extensionStatus.version ? ` (v${extensionStatus.version})` : ""}.`
-											: "Daam extension not detected in this browser."}
-								</CardDescription>
+								<h2 className="text-[17px] font-bold ink-primary">
+									Password &amp; Security
+								</h2>
+								<p className="text-[13px] ink-secondary font-normal mt-0.5">
+									Update your email-and-password credentials.
+								</p>
 							</div>
 						</div>
 
-						{extensionStatus?.installed && (
-							<Badge
-								variant="outline"
-								className="gap-1.5 self-start sm:self-center border-positive/30 bg-positive/12 text-positive dark:border-positive/35 dark:bg-positive/15"
-							>
-								<CheckCircle2 className="size-3.5" aria-hidden="true" />
-								Installed
-							</Badge>
+						{accountsLoading ? (
+							<div className="space-y-3">
+								<Skeleton className="h-10 w-full rounded-full" />
+								<Skeleton className="h-10 w-40 rounded-full" />
+							</div>
+						) : accountsError ? (
+							<div className="flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-negative/30 bg-negative/10 px-4 py-3 text-sm text-negative">
+								<span>{accountsError}</span>
+								<Button
+									type="button"
+									size="sm"
+									variant="outline"
+									onClick={() => void loadAccounts()}
+								>
+									Retry
+								</Button>
+							</div>
+						) : hasCredentialAccount ? (
+							<form onSubmit={handlePasswordChange} className="space-y-4" noValidate>
+								<p className="text-xs ink-secondary">
+									Other active devices will be signed out when you change your password.
+								</p>
+								<div className="grid gap-3 sm:grid-cols-3">
+									<Input
+										type="password"
+										value={currentPassword}
+										onChange={(e) => setCurrentPassword(e.target.value)}
+										placeholder="Current password"
+										autoComplete="current-password"
+										disabled={isChangingPassword}
+										required
+									/>
+									<Input
+										type="password"
+										value={newPassword}
+										onChange={(e) => setNewPassword(e.target.value)}
+										placeholder="New password (8+ chars)"
+										autoComplete="new-password"
+										minLength={8}
+										disabled={isChangingPassword}
+										required
+									/>
+									<Input
+										type="password"
+										value={confirmPassword}
+										onChange={(e) => setConfirmPassword(e.target.value)}
+										placeholder="Confirm new password"
+										autoComplete="new-password"
+										minLength={8}
+										disabled={isChangingPassword}
+										required
+									/>
+								</div>
+								<div className="flex flex-wrap items-center gap-3">
+									<Button type="submit" disabled={isChangingPassword}>
+										{isChangingPassword ? "Updating…" : "Update password"}
+									</Button>
+									{passwordMessage && (
+										<span
+											role={passwordMessage.type === "error" ? "alert" : "status"}
+											className={`text-sm ${
+												passwordMessage.type === "error"
+													? "text-negative"
+													: "text-positive"
+											}`}
+										>
+											{passwordMessage.text}
+										</span>
+									)}
+								</div>
+							</form>
+						) : (
+							<p className="text-sm ink-secondary">
+								Password management is handled through Google Sign-In.
+							</p>
 						)}
-					</CardHeader>
-					<CardContent className="flex flex-wrap gap-2.5">
-						<Button asChild variant="outline" size="sm">
-							<Link href="/search">Search products</Link>
-						</Button>
-						<Button asChild variant="outline" size="sm">
-							<Link href="/data">Open data</Link>
-						</Button>
-						{!extensionStatus?.installed && (
-							<Button asChild variant="ghost" size="sm">
-								<Link href="/welcome">Extension setup guide</Link>
-							</Button>
-						)}
-					</CardContent>
-				</Card>
+					</section>
+				</div>
 			</div>
 		</main>
 	);

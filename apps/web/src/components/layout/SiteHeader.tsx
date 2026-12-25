@@ -8,6 +8,7 @@ import {
 	SITE_CTA_LINK,
 	SITE_PRIMARY_LINKS,
 	SITE_SECONDARY_LINKS,
+	SITE_SIGNED_IN_PRIMARY_LINKS,
 } from "@/src/config/navigation";
 import { authClient } from "@/src/lib/auth/client";
 import { BrandLockup } from "@/src/components/BrandLockup";
@@ -21,6 +22,14 @@ import {
 } from "@/src/components/ui/sheet";
 
 type ThemeMode = "light" | "dark";
+
+function isPrimaryLinkActive(href: string, pathname: string, isSignedIn: boolean): boolean {
+	if (href.startsWith("/#")) return false;
+	if (href === "/" && isSignedIn) {
+		return pathname === "/" || pathname === "/search" || pathname === "/results";
+	}
+	return pathname === href;
+}
 
 function AccountAvatar({ imageUrl, alt }: { imageUrl?: string | null; alt: string }) {
 	const [imgFailed, setImgFailed] = useState(false);
@@ -99,6 +108,9 @@ export function SiteHeader() {
 			await authClient.signOut();
 			setAccountOpen(false);
 			setMobileOpen(false);
+			if (pathname === "/profile" || pathname === "/data") {
+				router.push("/");
+			}
 			router.refresh();
 		} finally {
 			setIsSigningOut(false);
@@ -106,6 +118,8 @@ export function SiteHeader() {
 	};
 
 	const isDark = mounted && theme === "dark";
+	const isSignedIn = mounted && Boolean(user);
+	const navLinks = isSignedIn ? SITE_SIGNED_IN_PRIMARY_LINKS : SITE_PRIMARY_LINKS;
 	const displayName = user?.name?.trim() || user?.email?.split("@")[0] || "Account";
 
 	return (
@@ -121,11 +135,8 @@ export function SiteHeader() {
 					<BrandLockup href="/" size="sm" />
 
 					<nav aria-label="Primary" className="hidden md:flex items-center gap-2 shrink-0">
-						{SITE_PRIMARY_LINKS.map((item) => {
-							const isActive =
-								!item.href.startsWith("/#") &&
-								(pathname === item.href ||
-									(item.href === "/search" && pathname === "/results"));
+						{navLinks.map((item) => {
+							const isActive = isPrimaryLinkActive(item.href, pathname, isSignedIn);
 							return (
 								<Link
 									key={item.href}
@@ -267,11 +278,8 @@ export function SiteHeader() {
 								</SheetHeader>
 
 								<nav aria-label="Mobile navigation" className="mt-4 flex flex-col gap-2">
-									{SITE_PRIMARY_LINKS.map((item) => {
-										const isActive =
-											!item.href.startsWith("/#") &&
-											(pathname === item.href ||
-												(item.href === "/search" && pathname === "/results"));
+									{navLinks.map((item) => {
+										const isActive = isPrimaryLinkActive(item.href, pathname, isSignedIn);
 										return (
 											<Link
 												key={item.href}

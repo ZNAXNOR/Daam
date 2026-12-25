@@ -1,4 +1,5 @@
 import { cache } from "react";
+import { cookies } from "next/headers";
 import { createNeonAuth } from "@neondatabase/auth/next/server";
 
 type NeonAuthInstance = ReturnType<typeof createNeonAuth>;
@@ -38,12 +39,23 @@ export function getNeonAuth(): NeonAuthInstance {
 
 /**
  * Per-request cached session lookup for Server Components.
- * Returns null if unauthenticated or if Neon Auth is not configured.
+ * Fast-paths to null when no auth cookie is present to avoid an external round-trip.
  */
 export const getCurrentUser = cache(async () => {
 	if (!isNeonAuthConfigured()) return null;
 
 	try {
+		const cookieStore = await cookies();
+		const hasAuthCookie = cookieStore.getAll().some((cookie) => {
+			const name = cookie.name.toLowerCase();
+			return (
+				name.includes("neon-auth") ||
+				name.includes("better-auth") ||
+				name.includes("session_token")
+			);
+		});
+		if (!hasAuthCookie) return null;
+
 		const { data } = await getNeonAuth().getSession();
 		return data?.user ?? null;
 	} catch {
