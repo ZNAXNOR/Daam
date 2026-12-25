@@ -7,6 +7,10 @@ loadEnvConfig(path.resolve(process.cwd(), "../.."));
 
 const nextConfig = {
 	transpilePackages: ["@daam/contracts"],
+	images: {
+		// Allow external retailer product image URLs without hardcoding every store domain.
+		unoptimized: true,
+	},
 };
 
 export default nextConfig;

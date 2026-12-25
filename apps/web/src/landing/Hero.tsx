@@ -1,42 +1,12 @@
 import { HeroProductMock } from "./HeroProductMock";
 import { REPO_URL } from "./links";
-
 export function Hero() {
 	return (
 		<section
 			id="top"
-			className="@container relative isolate flex min-h-svh flex-col overflow-x-clip bg-canvas-glow text-ink [--gutter:1.5rem] sm:[--gutter:2.5rem]"
+			className="@container relative isolate flex min-h-[calc(100svh-4rem)] flex-col overflow-x-clip bg-canvas-glow text-ink [--gutter:1.5rem] sm:[--gutter:2.5rem]"
 		>
-			{/* z-10: the wordmark's tall, mostly empty text box overlaps this row and would swallow clicks. */}
-			<header className="relative z-10 flex items-center justify-between px-(--gutter) pt-6 sm:pt-8">
-				<a
-					href="/"
-					className="font-display text-3xl font-semibold leading-none tracking-[-0.025em] text-ink"
-					aria-label="Daam home"
-				>
-					Daam
-				</a>
-				<nav aria-label="Primary" className="flex items-center gap-5 sm:gap-7">
-					<a href="#how-it-works" className="text-sm font-medium text-ink underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink">
-						How it works
-					</a>
-					{/* The row is too narrow for every link on a phone; the footer repeats them all. */}
-					<a href="#why-trust-it" className="hidden md:inline text-sm font-medium text-ink underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink">
-						Why trust it
-					</a>
-					<a href="#faq" className="hidden md:inline text-sm font-medium text-ink underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink">
-						FAQ
-					</a>
-					<a
-						href={REPO_URL}
-						className="inline-flex h-10 items-center rounded-full border border-hairline bg-surface/90 px-5 text-sm font-medium text-ink shadow-pill-light transition hover:-translate-y-px hover:border-hairline-strong hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ink"
-					>
-						GitHub
-					</a>
-				</nav>
-			</header>
-
-			<div className="flex flex-1 flex-col px-(--gutter) pb-12">
+			<div className="flex flex-1 flex-col px-(--gutter) pt-6 pb-12 sm:pt-10">
 				<h1>
 					{/*
 					 * Masthead wordmark in the logo's Playfair Display SemiBold at -0.025em tracking.

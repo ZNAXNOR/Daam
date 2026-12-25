@@ -4,10 +4,10 @@ import { defineConfig } from "drizzle-kit";
 
 config({ path: path.resolve(__dirname, "../../.env") });
 
-const databaseUrl = process.env.DATABASE_URL;
+const databaseUrl = process.env.DIRECT_URL ?? process.env.DATABASE_URL;
 
 if (!databaseUrl) {
-	throw new Error("DATABASE_URL is required to run Drizzle Kit.");
+	throw new Error("DIRECT_URL or DATABASE_URL is required to run Drizzle Kit.");
 }
 
 export default defineConfig({

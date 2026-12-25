@@ -1,13 +1,17 @@
-import { and, asc, desc, eq, gt, gte, inArray, isNull, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, or, sql } from "drizzle-orm";
 import type {
 	FulfillmentType,
 	MarketplaceVertical,
 	MiniVerdict,
+	PriceSnapshotPoint,
 	ProductAttributes,
+	ProductDetailResponse,
 	ProductIntelligenceHistoryPoint,
 	ProductIntelligenceResponse,
+	ProductRow,
 	ProductSignals,
 	ProductVerdict,
+	TimeframeKey,
 } from "@daam/contracts";
 import { db } from "./index";
 import { platforms, priceHistory, products, sellers } from "./schema";
@@ -604,4 +608,284 @@ export async function resolveSeller(
 		normalizedSellerId || "unknown",
 		normalizedSellerId ? sellerName?.trim() || "Unknown" : "Unknown",
 	);
+}
+
+const PLATFORM_DISPLAY_NAMES: Record<string, string> = {
+	amazon_in: "Amazon",
+	amazon_us: "Amazon",
+	flipkart: "Flipkart",
+	blinkit: "Blinkit",
+	zepto: "Zepto",
+	swiggy_instamart: "Swiggy Instamart",
+	instamart: "Swiggy Instamart",
+	bigbasket: "BigBasket",
+	tata_1mg: "Tata 1mg",
+	pharmeasy: "PharmEasy",
+	truemeds: "Truemeds",
+	netmeds: "Netmeds",
+	orange_health: "OrangeLabs",
+	walmart: "Walmart",
+	target: "Target",
+};
+
+const VERTICAL_TO_CATEGORY: Record<MarketplaceVertical, string> = {
+	ecommerce: "E-commerce",
+	quick_commerce: "Quick Commerce",
+	pharma: "Pharma",
+	lab_test: "Lab Tests",
+};
+
+function formatMarketplaceDisplay(platformName: string): string {
+	return PLATFORM_DISPLAY_NAMES[platformName] ?? platformName;
+}
+
+function resolveCatalogCategory(
+	vertical: MarketplaceVertical,
+	categoryPath: string[] | null,
+): string {
+	if (categoryPath && categoryPath.length > 0 && categoryPath[0]) {
+		return categoryPath[0];
+	}
+	return VERTICAL_TO_CATEGORY[vertical] ?? "E-commerce";
+}
+
+function buildCanonicalKey(title: string, brand: string | null): string {
+	const base = `${brand ?? ""} ${title}`.toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+	return base.split(/\s+/).slice(0, 5).join("-");
+}
+
+export interface SearchCatalogFilters {
+	q?: string | null;
+	category?: string | null;
+	asin?: string | null;
+	marketplace?: string | null;
+}
+
+export async function searchCatalogProducts(
+	filters: SearchCatalogFilters = {},
+): Promise<ProductRow[]> {
+	const conditions = [];
+
+	if (filters.q?.trim()) {
+		const pattern = `%${filters.q.trim()}%`;
+		conditions.push(
+			or(
+				ilike(products.title, pattern),
+				ilike(products.brand, pattern),
+				ilike(products.productId, pattern),
+			),
+		);
+	}
+
+	if (filters.asin?.trim()) {
+		conditions.push(eq(products.productId, filters.asin.trim()));
+	}
+
+	if (filters.marketplace?.trim()) {
+		const target = filters.marketplace.trim().toLowerCase();
+		const matchingPlatformKeys = Object.entries(PLATFORM_DISPLAY_NAMES)
+			.filter(([, display]) => display.toLowerCase() === target)
+			.map(([key]) => key);
+		const candidates = [...new Set([target, ...matchingPlatformKeys])];
+		conditions.push(inArray(platforms.name, candidates));
+	}
+
+	if (filters.category?.trim() && filters.category.trim().toLowerCase() !== "all shopping") {
+		const cat = filters.category.trim().toLowerCase();
+		const verticalMap: Record<string, MarketplaceVertical> = {
+			"e-commerce": "ecommerce",
+			ecommerce: "ecommerce",
+			"quick commerce": "quick_commerce",
+			quick_commerce: "quick_commerce",
+			pharma: "pharma",
+			"lab tests": "lab_test",
+			lab_test: "lab_test",
+		};
+		const matchedVertical = verticalMap[cat];
+		if (matchedVertical) {
+			conditions.push(eq(products.vertical, matchedVertical));
+		}
+	}
+
+	const rows = await db
+		.select({
+			id: products.id,
+			productId: products.productId,
+			title: products.title,
+			brand: products.brand,
+			categoryPath: products.categoryPath,
+			imageUrl: products.imageUrl,
+			productUrl: products.productUrl,
+			vertical: products.vertical,
+			lastSeenAt: products.lastSeenAt,
+			platformName: platforms.name,
+		})
+		.from(products)
+		.innerJoin(platforms, eq(products.platformId, platforms.id))
+		.where(conditions.length > 0 ? and(...conditions) : undefined)
+		.orderBy(desc(products.lastSeenAt))
+		.limit(60);
+
+	if (rows.length === 0) {
+		return [];
+	}
+
+	const productIds = rows.map((row) => row.id);
+	const latestHistoryRows = await db
+		.select({
+			productId: priceHistory.productId,
+			dealPrice: priceHistory.dealPrice,
+			mrp: priceHistory.mrp,
+			deliveryEta: priceHistory.deliveryEta,
+			inStock: priceHistory.inStock,
+			recordedAt: priceHistory.recordedAt,
+		})
+		.from(priceHistory)
+		.where(inArray(priceHistory.productId, productIds))
+		.orderBy(desc(priceHistory.recordedAt));
+
+	const latestByProduct = new Map<number, (typeof latestHistoryRows)[number]>();
+	for (const entry of latestHistoryRows) {
+		if (!latestByProduct.has(entry.productId)) {
+			latestByProduct.set(entry.productId, entry);
+		}
+	}
+
+	return rows.flatMap((row): ProductRow[] => {
+		const latest = latestByProduct.get(row.id);
+		if (!latest) {
+			return [];
+		}
+		return [
+			{
+				id: row.id,
+				asin_or_sku: row.productId,
+				title: row.title,
+				brand: row.brand,
+				category: resolveCatalogCategory(row.vertical, row.categoryPath),
+				image_url: row.imageUrl,
+				marketplace: formatMarketplaceDisplay(row.platformName),
+				current_price: latest.dealPrice,
+				mrp: latest.mrp,
+				delivery_eta: latest.deliveryEta,
+				in_stock: latest.inStock,
+				product_url: row.productUrl,
+				updated_at: (latest.recordedAt ?? row.lastSeenAt).toISOString(),
+			},
+		];
+	});
+}
+
+export async function getCatalogProductDetail(
+	asinOrId: string,
+): Promise<ProductDetailResponse | null> {
+	const numericId = /^\d+$/.test(asinOrId) ? Number.parseInt(asinOrId, 10) : null;
+
+	const matchedRows = await db
+		.select({
+			id: products.id,
+			productId: products.productId,
+			title: products.title,
+			brand: products.brand,
+			categoryPath: products.categoryPath,
+			imageUrl: products.imageUrl,
+			productUrl: products.productUrl,
+			vertical: products.vertical,
+			lastSeenAt: products.lastSeenAt,
+			platformName: platforms.name,
+		})
+		.from(products)
+		.innerJoin(platforms, eq(products.platformId, platforms.id))
+		.where(
+			numericId !== null
+				? or(eq(products.id, numericId), eq(products.productId, asinOrId))
+				: eq(products.productId, asinOrId),
+		)
+		.limit(1);
+
+	const target = matchedRows[0];
+	if (!target) {
+		return null;
+	}
+
+	const allMatching = await searchCatalogProducts({ asin: target.productId });
+	const primary = allMatching.find((item) => item.id === target.id) ?? allMatching[0];
+	if (!primary) {
+		return null;
+	}
+
+	const comparisonIds = allMatching.map((item) => item.id);
+	const historyRows = await db
+		.select({
+			id: priceHistory.id,
+			productId: priceHistory.productId,
+			dealPrice: priceHistory.dealPrice,
+			recordedAt: priceHistory.recordedAt,
+		})
+		.from(priceHistory)
+		.where(inArray(priceHistory.productId, comparisonIds))
+		.orderBy(asc(priceHistory.recordedAt));
+
+	const marketplaceByProductId = new Map<number, string>(
+		allMatching.map((item) => [item.id, item.marketplace]),
+	);
+
+	const byMarketplace: Record<string, PriceSnapshotPoint[]> = {};
+	for (const row of historyRows) {
+		const market = marketplaceByProductId.get(row.productId) ?? primary.marketplace;
+		if (!byMarketplace[market]) {
+			byMarketplace[market] = [];
+		}
+		byMarketplace[market].push({
+			id: row.id,
+			price: row.dealPrice,
+			captured_at: row.recordedAt.toISOString(),
+		});
+	}
+
+	const nowMs = Date.now();
+	const timeframeDays: Record<TimeframeKey, number> = {
+		"1M": 30,
+		"3M": 90,
+		"6M": 180,
+		"1Y": 365,
+	};
+	const timeframes = (Object.keys(timeframeDays) as TimeframeKey[]).reduce(
+		(acc, key) => {
+			const cutoff = nowMs - timeframeDays[key] * 24 * 60 * 60 * 1000;
+			const filtered: Record<string, PriceSnapshotPoint[]> = {};
+			for (const [market, points] of Object.entries(byMarketplace)) {
+				const slice = points.filter((p) => Date.parse(p.captured_at) >= cutoff);
+				filtered[market] = slice.length > 0 ? slice : points.slice(-1);
+			}
+			acc[key] = filtered;
+			return acc;
+		},
+		{} as Record<TimeframeKey, Record<string, PriceSnapshotPoint[]>>,
+	);
+
+	const allPrices = allMatching.map((item) => item.current_price);
+	const lowestRow = [...allMatching].sort((a, b) => a.current_price - b.current_price)[0];
+	const highestPrice = Math.max(...allPrices);
+	const averagePrice = Math.round(
+		allPrices.reduce((sum, price) => sum + price, 0) / allPrices.length,
+	);
+
+	return {
+		product: primary,
+		canonicalKey: buildCanonicalKey(primary.title, primary.brand),
+		comparisons: allMatching,
+		priceHistory: {
+			byMarketplace,
+			timeframes,
+		},
+		stats: {
+			lowestPrice: lowestRow.current_price,
+			highestPrice,
+			averagePrice,
+			lowestMarketplace: lowestRow.marketplace,
+			storeCount: allMatching.length,
+			snapshotCount: historyRows.length,
+		},
+	};
 }

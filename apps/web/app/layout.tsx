@@ -1,19 +1,26 @@
-import type { Metadata } from "next";
-import { Open_Sans, Playfair_Display } from "next/font/google";
+import type { Metadata, Viewport } from "next";
+import { Inter, Open_Sans, Playfair_Display } from "next/font/google";
 import type { ReactNode } from "react";
+import { SiteFooter } from "@/src/components/layout/SiteFooter";
+import { SiteHeader } from "@/src/components/layout/SiteHeader";
 import "./globals.css";
 
-// Open Sans is the extension popup's UI font; `latin-ext` carries the ₹ glyph.
 const openSans = Open_Sans({
 	subsets: ["latin", "latin-ext"],
 	variable: "--font-open-sans",
 	display: "swap",
 });
 
-// The Daam logo: Playfair Display SemiBold, as on the UI/UX and Dev/trial branches.
+const inter = Inter({
+	subsets: ["latin"],
+	weight: ["400", "500", "600", "700"],
+	variable: "--font-inter",
+	display: "swap",
+});
+
 const playfairDisplay = Playfair_Display({
 	subsets: ["latin"],
-	weight: "600",
+	weight: ["600", "700"],
 	variable: "--font-playfair",
 	display: "swap",
 });
@@ -24,10 +31,21 @@ export const metadata: Metadata = {
 		"Daam is a free, open-source browser extension that shows whether an online discount is real, using crowdsourced price history.",
 };
 
+export const viewport: Viewport = {
+	themeColor: "#f4f5f7",
+};
+
 export default function RootLayout({ children }: { children: ReactNode }) {
 	return (
-		<html lang="en" className={`${openSans.variable} ${playfairDisplay.variable}`}>
-			<body className="font-sans">{children}</body>
+		<html
+			lang="en"
+			className={`${openSans.variable} ${inter.variable} ${playfairDisplay.variable}`}
+		>
+			<body className="flex min-h-screen flex-col bg-canvas font-sans text-ink antialiased">
+				<SiteHeader />
+				<div className="flex flex-1 flex-col">{children}</div>
+				<SiteFooter />
+			</body>
 		</html>
 	);
 }

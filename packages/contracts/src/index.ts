@@ -1,5 +1,6 @@
 import { z } from "zod";
 
+export * from "./catalog";
 export * from "./product";
 export * from "./platform";
 export * from "./report";

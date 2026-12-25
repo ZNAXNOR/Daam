@@ -52,6 +52,7 @@ export const products = pgTable(
 		brand: text(),
 		categoryPath: text("category_path").array(),
 		imageUrl: text("image_url"),
+		productUrl: text("product_url"),
 		vertical: marketplaceVerticalEnum("vertical").default("ecommerce").notNull(),
 		attributes: jsonb("attributes").$type<ProductAttributes | null>(),
 		lastSeenAt: timestamp("last_seen_at", { withTimezone: true, mode: "date" })
@@ -79,6 +80,7 @@ export const priceHistory = pgTable(
 			}),
 		dealPrice: integer("deal_price").notNull(),
 		mrp: integer(),
+		deliveryEta: text("delivery_eta"),
 		inStock: boolean("in_stock").notNull().default(true),
 		sellerType: sellerTypeEnum("seller_type").notNull().default("unknown"),
 		buyBoxPrice: integer("buy_box_price"),
