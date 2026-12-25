@@ -32,6 +32,14 @@ const apiUrl = (
 	"http://localhost:3002"
 ).replace(/\/$/, "");
 const apiOrigin = new URL(apiUrl).origin;
+const webUrl = (
+	readEnvValue(path.join(envDir, ".env"), "WXT_WEB_URL") ??
+	readEnvValue(path.join(__dirname, ".env"), "WXT_WEB_URL") ??
+	apiUrl
+).replace(/\/$/, "");
+const webOrigin = new URL(webUrl).origin;
+const isLocalWebOrigin =
+	webOrigin.startsWith("http://localhost") || webOrigin.startsWith("http://127.0.0.1");
 const selectorsUrl =
 	readEnvValue(path.join(envDir, ".env"), "WXT_SELECTORS_URL") ??
 	readEnvValue(path.join(__dirname, ".env"), "WXT_SELECTORS_URL") ??
@@ -56,9 +64,10 @@ export default defineConfig({
 	manifest: (env) => ({
 		name: "Daam — Price Intelligence",
 		description: "Crowdsourced price verification and fake-discount detector.",
-		permissions: ["storage", "alarms", "tabs"],
+		permissions: ["storage", "alarms", "tabs", "scripting"],
 		host_permissions: [
 			`${apiOrigin}/*`,
+			...(webOrigin !== apiOrigin ? [`${webOrigin}/*`] : []),
 			...AMAZON_DOMAINS,
 			"*://business.amazon.in/*",
 			"*://www.flipkart.com/*",
@@ -74,7 +83,7 @@ export default defineConfig({
 			"*://*.netmeds.com/*",
 			"*://*.orangehealth.in/*",
 			"https://raw.githubusercontent.com/*",
-			...(env.command === "serve"
+			...(env.command === "serve" || isLocalWebOrigin
 				? ["http://127.0.0.1/*", "http://localhost/*"]
 				: []),
 		],
@@ -92,6 +101,7 @@ export default defineConfig({
 			envPrefix: ["WXT_"],
 			define: {
 				"import.meta.env.WXT_API_URL": JSON.stringify(apiUrl),
+				"import.meta.env.WXT_WEB_URL": JSON.stringify(webUrl),
 				"import.meta.env.WXT_SELECTORS_URL": JSON.stringify(selectorsUrl),
 				"import.meta.env.WXT_EXCLUSIONS_URL": JSON.stringify(exclusionsUrl),
 				...(isDevServer

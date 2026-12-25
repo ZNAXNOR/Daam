@@ -1,9 +1,11 @@
 "use client";
 
-import { useEffect, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
+import { ExternalLink, Puzzle, RefreshCw } from "lucide-react";
 import { authClient } from "@/src/lib/auth/client";
+import { EXTENSION_READY_TYPE, pingExtension } from "@/src/lib/extension";
 import { Badge } from "@/src/components/ui/badge";
 import { Button } from "@/src/components/ui/button";
 import {
@@ -14,10 +16,14 @@ import {
 	CardTitle,
 } from "@/src/components/ui/card";
 import { Input } from "@/src/components/ui/input";
+import { Skeleton } from "@/src/components/ui/skeleton";
 
 export interface AuthFormProps {
 	mode: "sign-in" | "sign-up";
 }
+
+const EXTENSION_INSTALL_URL =
+	process.env.NEXT_PUBLIC_EXTENSION_URL || "https://github.com/ZNAXNOR/Daam";
 
 function sanitizeCallbackUrl(raw: string | null): string {
 	if (!raw) return "/";
@@ -69,6 +75,12 @@ export function AuthForm({ mode }: AuthFormProps) {
 
 	const { data: session, isPending: isSessionPending } = authClient.useSession();
 
+	const [extensionState, setExtensionState] = useState<
+		"checking" | "installed" | "missing"
+	>("checking");
+	const [isRechecking, setIsRechecking] = useState(false);
+	const [manualCheckFailed, setManualCheckFailed] = useState(false);
+
 	const [name, setName] = useState("");
 	const [email, setEmail] = useState("");
 	const [password, setPassword] = useState("");
@@ -78,6 +90,57 @@ export function AuthForm({ mode }: AuthFormProps) {
 
 	const isSignUp = mode === "sign-up";
 	const isBusy = isSubmitting || isGoogleSubmitting;
+
+	const checkExtension = useCallback(async (showSpinner = false) => {
+		if (showSpinner) {
+			setIsRechecking(true);
+			setManualCheckFailed(false);
+		}
+		try {
+			const res = await pingExtension(500);
+			setExtensionState(res.installed ? "installed" : "missing");
+			if (showSpinner && !res.installed) {
+				setManualCheckFailed(true);
+			}
+		} finally {
+			if (showSpinner) setIsRechecking(false);
+		}
+	}, []);
+
+	useEffect(() => {
+		void checkExtension(false);
+
+		const onMessage = (event: MessageEvent) => {
+			if (event.source !== window || event.origin !== window.location.origin) return;
+			const data = event.data as Record<string, unknown> | null;
+			if (
+				data &&
+				data.source === "daam-extension" &&
+				data.type === EXTENSION_READY_TYPE
+			) {
+				setExtensionState("installed");
+				setManualCheckFailed(false);
+			}
+		};
+
+		const onFocus = () => {
+			void checkExtension(false);
+		};
+		const onVisibilityChange = () => {
+			if (document.visibilityState === "visible") {
+				void checkExtension(false);
+			}
+		};
+
+		window.addEventListener("message", onMessage);
+		window.addEventListener("focus", onFocus);
+		document.addEventListener("visibilitychange", onVisibilityChange);
+		return () => {
+			window.removeEventListener("message", onMessage);
+			window.removeEventListener("focus", onFocus);
+			document.removeEventListener("visibilitychange", onVisibilityChange);
+		};
+	}, [checkExtension]);
 
 	useEffect(() => {
 		const mapped = formatOAuthError(oauthErrorParam);
@@ -93,6 +156,10 @@ export function AuthForm({ mode }: AuthFormProps) {
 	}, [isSessionPending, session, router, callbackUrl]);
 
 	const handleGoogleSignIn = async () => {
+		if (extensionState !== "installed") {
+			setError("The Daam browser extension is required to sign in or create an account.");
+			return;
+		}
 		setError(null);
 		setIsGoogleSubmitting(true);
 		try {
@@ -120,6 +187,10 @@ export function AuthForm({ mode }: AuthFormProps) {
 
 	const handleSubmit = async (e: FormEvent<HTMLFormElement>) => {
 		e.preventDefault();
+		if (extensionState !== "installed") {
+			setError("The Daam browser extension is required to sign in or create an account.");
+			return;
+		}
 		setError(null);
 
 		const trimmedEmail = email.trim();
@@ -177,6 +248,90 @@ export function AuthForm({ mode }: AuthFormProps) {
 	const alternateHref = isSignUp
 		? `/auth/sign-in${callbackUrl !== "/" ? `?callbackUrl=${encodeURIComponent(callbackUrl)}` : ""}`
 		: `/auth/sign-up${callbackUrl !== "/" ? `?callbackUrl=${encodeURIComponent(callbackUrl)}` : ""}`;
+
+	if (extensionState === "checking") {
+		return (
+			<main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-6 py-12 sm:py-16">
+				<Card className="p-6 space-y-4">
+					<Skeleton className="h-6 w-28 rounded-full" />
+					<Skeleton className="h-9 w-48 rounded-xl" />
+					<Skeleton className="h-12 w-full rounded-full" />
+					<Skeleton className="h-10 w-full rounded-full" />
+					<Skeleton className="h-10 w-full rounded-full" />
+				</Card>
+			</main>
+		);
+	}
+
+	if (extensionState === "missing") {
+		return (
+			<main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-6 py-12 sm:py-16">
+				<Card className="p-2 sm:p-3">
+					<CardHeader>
+						<div className="mb-1 flex items-center justify-between gap-2">
+							<Badge variant="secondary" className="gap-1.5">
+								<Puzzle className="size-3.5" aria-hidden="true" />
+								Extension Required
+							</Badge>
+						</div>
+						<CardTitle className="font-display text-3xl font-semibold tracking-[-0.02em]">
+							Daam Extension Required
+						</CardTitle>
+						<CardDescription>
+							To keep Daam powered by crowdsourced price verification, signing up and
+							signing in require the Daam browser extension installed in this browser.
+						</CardDescription>
+					</CardHeader>
+
+					<CardContent className="flex flex-col gap-3">
+						<Button asChild size="lg" className="w-full">
+							<a
+								href={EXTENSION_INSTALL_URL}
+								target="_blank"
+								rel="noopener noreferrer"
+							>
+								<span>Install Daam Extension</span>
+								<ExternalLink className="size-4" aria-hidden="true" />
+							</a>
+						</Button>
+
+						<Button
+							type="button"
+							variant="outline"
+							size="lg"
+							onClick={() => void checkExtension(true)}
+							disabled={isRechecking}
+							className="w-full"
+						>
+							<RefreshCw
+								className={`size-4 ${isRechecking ? "animate-spin" : ""}`}
+								aria-hidden="true"
+							/>
+							<span>
+								{isRechecking ? "Checking…" : "I installed it — Check again"}
+							</span>
+						</Button>
+
+						{manualCheckFailed && (
+							<Button
+								type="button"
+								variant="ghost"
+								size="sm"
+								onClick={() => window.location.reload()}
+								className="w-full"
+							>
+								Reload page
+							</Button>
+						)}
+
+						<p className="mt-2 text-center text-xs text-ink-muted">
+							Once installed, this page unlocks automatically when you return.
+						</p>
+					</CardContent>
+				</Card>
+			</main>
+		);
+	}
 
 	return (
 		<main className="mx-auto flex w-full max-w-md flex-1 flex-col justify-center px-6 py-12 sm:py-16">

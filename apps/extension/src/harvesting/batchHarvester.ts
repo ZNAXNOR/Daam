@@ -38,6 +38,7 @@ interface BatchHarvesterOptions {
 	adapter: PlatformAdapter;
 	pageType: "listing" | "pdp";
 	enableCarousels?: boolean;
+	chipsDisabled?: boolean;
 	selectorDebugEnabled?: boolean;
 	mainProductId?: string | null;
 	selectorVersion: string;
@@ -94,6 +95,7 @@ export class BatchHarvester {
 	private flushing = false;
 	private devCallbackErrorLogged = false;
 	private selectorDebugEnabled = false;
+	private chipsDisabled = false;
 
 	private verdictFetchTimer: ReturnType<typeof setTimeout> | null = null;
 	private flushTimer: ReturnType<typeof setTimeout> | null = null;
@@ -109,7 +111,18 @@ export class BatchHarvester {
 
 	constructor(private readonly options: BatchHarvesterOptions) {
 		this.selectorDebugEnabled = options.selectorDebugEnabled ?? false;
+		this.chipsDisabled = options.chipsDisabled ?? false;
 		this.seedMainProductId(options.mainProductId);
+	}
+
+	setChipsDisabled(disabled: boolean): void {
+		this.chipsDisabled = disabled;
+		if (disabled && typeof document !== "undefined") {
+			this.badgeUpdates.clear();
+			for (const el of document.querySelectorAll("[data-daam-mini-badge]")) {
+				el.remove();
+			}
+		}
 	}
 
 	seedMainProductId(productId: string | null | undefined): void {
@@ -1314,7 +1327,7 @@ export class BatchHarvester {
 				}
 			}
 
-			if (batch.length > 0) {
+			if (!this.chipsDisabled && batch.length > 0) {
 				insertMiniBadges(batch);
 			}
 

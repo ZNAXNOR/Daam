@@ -1,15 +1,34 @@
 "use client";
 
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { ChevronDown, LogOut, Menu, Moon, Sun, User } from "lucide-react";
 import {
-	SITE_CTA_LINK,
+	Check,
+	ChevronDown,
+	LocateFixed,
+	LogOut,
+	MapPin,
+	Menu,
+	Moon,
+	ShoppingBag,
+	Sun,
+	User,
+	X,
+} from "lucide-react";
+import {
 	SITE_PRIMARY_LINKS,
 	SITE_SECONDARY_LINKS,
 	SITE_SIGNED_IN_PRIMARY_LINKS,
 } from "@/src/config/navigation";
+import { CART_UPDATED_EVENT } from "@/src/lib/cart";
+import {
+	ADDRESSES_UPDATED_EVENT,
+	dispatchAddressesUpdated,
+	formatAddressPillText,
+	PINCODE_REGEX,
+	type UserAddressDto,
+} from "@/src/lib/addresses";
 import { authClient } from "@/src/lib/auth/client";
 import { BrandLockup } from "@/src/components/BrandLockup";
 import {
@@ -54,13 +73,24 @@ export function SiteHeader() {
 	const router = useRouter();
 	const [mobileOpen, setMobileOpen] = useState(false);
 	const [accountOpen, setAccountOpen] = useState(false);
+	const [pinOpen, setPinOpen] = useState(false);
 	const [isSigningOut, setIsSigningOut] = useState(false);
 	const [theme, setTheme] = useState<ThemeMode>("light");
 	const [mounted, setMounted] = useState(false);
+
+	const [addresses, setAddresses] = useState<UserAddressDto[]>([]);
+	const [quickPin, setQuickPin] = useState("");
+	const [pinBusy, setPinBusy] = useState(false);
+	const [detectingPin, setDetectingPin] = useState(false);
+	const [pinError, setPinError] = useState<string | null>(null);
+	const [cartCount, setCartCount] = useState(0);
+
 	const accountRef = useRef<HTMLDivElement>(null);
+	const pinRef = useRef<HTMLDivElement>(null);
 
 	const { data: session, isPending: isSessionPending } = authClient.useSession();
 	const user = session?.user ?? null;
+	const isSignedIn = mounted && Boolean(user);
 
 	useEffect(() => {
 		const current =
@@ -71,17 +101,77 @@ export function SiteHeader() {
 
 	useEffect(() => {
 		setAccountOpen(false);
+		setPinOpen(false);
 	}, [pathname]);
 
+	const loadAddresses = useCallback(async () => {
+		if (!user) {
+			setAddresses([]);
+			return;
+		}
+		try {
+			const res = await fetch("/api/v1/user/addresses", { cache: "no-store" });
+			if (!res.ok) return;
+			const data = (await res.json()) as { addresses?: UserAddressDto[] };
+			if (Array.isArray(data.addresses)) {
+				setAddresses(data.addresses);
+			}
+		} catch {
+			// Non-fatal in header.
+		}
+	}, [user]);
+
+	const loadCartCount = useCallback(async () => {
+		if (!user) {
+			setCartCount(0);
+			return;
+		}
+		try {
+			const res = await fetch("/api/v1/user/cart", { cache: "no-store" });
+			if (!res.ok) return;
+			const data = (await res.json()) as { totalUnits?: number };
+			if (typeof data.totalUnits === "number") {
+				setCartCount(data.totalUnits);
+			}
+		} catch {
+			// Non-fatal in header.
+		}
+	}, [user]);
+
 	useEffect(() => {
-		if (!accountOpen) return;
+		if (!isSignedIn) {
+			setAddresses([]);
+			setCartCount(0);
+			return;
+		}
+		void loadAddresses();
+		void loadCartCount();
+		const onUpdated = () => void loadAddresses();
+		const onCartUpdated = () => void loadCartCount();
+		window.addEventListener(ADDRESSES_UPDATED_EVENT, onUpdated);
+		window.addEventListener(CART_UPDATED_EVENT, onCartUpdated);
+		return () => {
+			window.removeEventListener(ADDRESSES_UPDATED_EVENT, onUpdated);
+			window.removeEventListener(CART_UPDATED_EVENT, onCartUpdated);
+		};
+	}, [isSignedIn, loadAddresses, loadCartCount]);
+
+	useEffect(() => {
+		if (!accountOpen && !pinOpen) return;
 		const handlePointerDown = (e: PointerEvent) => {
-			if (accountRef.current && !accountRef.current.contains(e.target as Node)) {
+			const target = e.target as Node;
+			if (accountOpen && accountRef.current && !accountRef.current.contains(target)) {
 				setAccountOpen(false);
+			}
+			if (pinOpen && pinRef.current && !pinRef.current.contains(target)) {
+				setPinOpen(false);
 			}
 		};
 		const handleKeyDown = (e: KeyboardEvent) => {
-			if (e.key === "Escape") setAccountOpen(false);
+			if (e.key === "Escape") {
+				setAccountOpen(false);
+				setPinOpen(false);
+			}
 		};
 		document.addEventListener("pointerdown", handlePointerDown);
 		document.addEventListener("keydown", handleKeyDown);
@@ -89,7 +179,7 @@ export function SiteHeader() {
 			document.removeEventListener("pointerdown", handlePointerDown);
 			document.removeEventListener("keydown", handleKeyDown);
 		};
-	}, [accountOpen]);
+	}, [accountOpen, pinOpen]);
 
 	const toggleTheme = () => {
 		const next: ThemeMode = theme === "dark" ? "light" : "dark";
@@ -102,13 +192,139 @@ export function SiteHeader() {
 		}
 	};
 
+	const handleSelectAddress = async (addr: UserAddressDto) => {
+		setPinBusy(true);
+		setPinError(null);
+		try {
+			const res = await fetch(`/api/v1/user/addresses/${addr.id}`, {
+				method: "PATCH",
+				headers: { "content-type": "application/json" },
+				body: JSON.stringify({ isDefault: true }),
+			});
+			if (!res.ok) {
+				const body = (await res.json().catch(() => ({}))) as { error?: string };
+				setPinError(body.error || "Could not update active PIN.");
+				return;
+			}
+			await loadAddresses();
+			dispatchAddressesUpdated();
+			setPinOpen(false);
+		} finally {
+			setPinBusy(false);
+		}
+	};
+
+	const handleQuickPinSubmit = async (e: FormEvent<HTMLFormElement>) => {
+		e.preventDefault();
+		setPinError(null);
+		const trimmed = quickPin.trim();
+		if (!PINCODE_REGEX.test(trimmed)) {
+			setPinError("Enter a valid 6-digit Indian PIN code.");
+			return;
+		}
+
+		setPinBusy(true);
+		try {
+			const matching = addresses.find((a) => a.pincode === trimmed);
+			const res = matching
+				? await fetch(`/api/v1/user/addresses/${matching.id}`, {
+						method: "PATCH",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ isDefault: true }),
+					})
+				: await fetch("/api/v1/user/addresses", {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ pincode: trimmed, isDefault: true }),
+					});
+
+			if (!res.ok) {
+				const body = (await res.json().catch(() => ({}))) as { error?: string };
+				setPinError(body.error || "Could not save PIN.");
+				return;
+			}
+
+			setQuickPin("");
+			await loadAddresses();
+			dispatchAddressesUpdated();
+			setPinOpen(false);
+		} finally {
+			setPinBusy(false);
+		}
+	};
+
+	const handleDetectQuickPin = () => {
+		if (typeof navigator === "undefined" || !navigator.geolocation) {
+			setPinError("Location detection is not supported in this browser.");
+			return;
+		}
+		setDetectingPin(true);
+		setPinError(null);
+		navigator.geolocation.getCurrentPosition(
+			async (pos) => {
+				try {
+					const res = await fetch("/api/v1/user/addresses/locate", {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({
+							lat: pos.coords.latitude,
+							lon: pos.coords.longitude,
+						}),
+					});
+					const data = (await res.json().catch(() => ({}))) as {
+						pincode?: string;
+						error?: string;
+					};
+					if (!res.ok || !data.pincode) {
+						setPinError(data.error || "Could not detect PIN code.");
+						return;
+					}
+					setQuickPin(data.pincode);
+				} catch {
+					setPinError("Could not detect PIN code.");
+				} finally {
+					setDetectingPin(false);
+				}
+			},
+			(err) => {
+				setDetectingPin(false);
+				setPinError(
+					err.code === err.PERMISSION_DENIED
+						? "Location permission denied. Enter PIN manually."
+						: "Could not read your browser location.",
+				);
+			},
+			{ enableHighAccuracy: false, timeout: 8000, maximumAge: 60000 },
+		);
+	};
+
+	const handleClearPin = async () => {
+		setPinBusy(true);
+		setPinError(null);
+		try {
+			const res = await fetch("/api/v1/user/addresses/clear-default", {
+				method: "POST",
+			});
+			if (!res.ok) {
+				setPinError("Could not clear active PIN.");
+				return;
+			}
+			await loadAddresses();
+			dispatchAddressesUpdated();
+			setPinOpen(false);
+		} finally {
+			setPinBusy(false);
+		}
+	};
+
 	const handleSignOut = async () => {
 		setIsSigningOut(true);
 		try {
 			await authClient.signOut();
 			setAccountOpen(false);
+			setPinOpen(false);
 			setMobileOpen(false);
-			if (pathname === "/profile" || pathname === "/data") {
+			if (pathname === "/profile" || pathname === "/data" || pathname === "/cart") {
 				router.push("/");
 			}
 			router.refresh();
@@ -118,9 +334,9 @@ export function SiteHeader() {
 	};
 
 	const isDark = mounted && theme === "dark";
-	const isSignedIn = mounted && Boolean(user);
 	const navLinks = isSignedIn ? SITE_SIGNED_IN_PRIMARY_LINKS : SITE_PRIMARY_LINKS;
 	const displayName = user?.name?.trim() || user?.email?.split("@")[0] || "Account";
+	const defaultAddress = addresses.find((a) => a.isDefault) ?? null;
 
 	return (
 		<header className="sticky top-3 sm:top-4 z-50 w-full max-w-[1380px] mx-auto px-4 sm:px-6 mb-4 sm:mb-6 pointer-events-none">
@@ -151,6 +367,167 @@ export function SiteHeader() {
 				</div>
 
 				<div className="flex items-center gap-2.5 shrink-0">
+					{/* Signed-in Desktop PIN Pill */}
+					{isSignedIn && (
+						<div ref={pinRef} className="relative hidden md:block">
+							<button
+								type="button"
+								onClick={() => {
+									setPinOpen((prev) => !prev);
+									setAccountOpen(false);
+									setPinError(null);
+								}}
+								aria-haspopup="dialog"
+								aria-expanded={pinOpen}
+								className={`btn-light-pill h-[36px] px-3.5 text-[12.5px] max-w-[180px] ${
+									pinOpen ? "active-glass-box" : ""
+								}`}
+								title="Optional delivery PIN"
+							>
+								<MapPin className="size-3.5 shrink-0" aria-hidden="true" />
+								<span className="truncate">
+									{defaultAddress
+										? formatAddressPillText(defaultAddress)
+										: "Add PIN"}
+								</span>
+								<ChevronDown className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
+							</button>
+
+							{pinOpen && (
+								<div
+									role="dialog"
+									aria-label="Delivery PIN"
+									style={{
+										background: "var(--popover-surface)",
+										borderColor: "var(--border-strong)",
+									}}
+									className="dropdown-popover absolute right-0 top-[44px] w-[308px] rounded-[22px] liquid-glass-strong p-3.5 z-50 border text-left"
+								>
+									<div className="flex items-center justify-between pb-2.5 border-b hairline-border">
+										<span className="text-[11px] font-semibold uppercase tracking-wider ink-secondary">
+											Delivery PIN
+										</span>
+										<Link
+											href="/profile"
+											onClick={() => setPinOpen(false)}
+											className="text-[12px] font-medium ink-primary hover:underline no-underline"
+										>
+											Manage addresses →
+										</Link>
+									</div>
+
+									{addresses.length > 0 && (
+										<div className="mt-2.5 space-y-1.5 max-h-[170px] overflow-y-auto">
+											{addresses.map((addr) => (
+												<button
+													key={addr.id}
+													type="button"
+													onClick={() => void handleSelectAddress(addr)}
+													disabled={pinBusy}
+													className={`w-full rounded-2xl px-3 py-2 text-left flex items-center justify-between gap-2 transition cursor-pointer ${
+														addr.isDefault
+															? "subtle-glass font-semibold ink-primary"
+															: "hover:bg-black/5 dark:hover:bg-white/10 ink-secondary"
+													}`}
+												>
+													<div className="min-w-0">
+														<div className="text-[12.5px] font-medium ink-primary truncate">
+															{addr.pincode}
+															{addr.label ? ` · ${addr.label}` : ""}
+														</div>
+														{addr.city && (
+															<div className="text-[11px] ink-muted truncate">
+																{addr.city}
+															</div>
+														)}
+													</div>
+													{addr.isDefault && (
+														<Check className="size-3.5 shrink-0 text-positive" aria-hidden="true" />
+													)}
+												</button>
+											))}
+										</div>
+									)}
+
+									<form onSubmit={handleQuickPinSubmit} className="mt-3 flex items-center gap-1.5">
+										<input
+											type="text"
+											inputMode="numeric"
+											maxLength={6}
+											value={quickPin}
+											onChange={(e) => {
+												setQuickPin(e.target.value.replace(/\D/g, "").slice(0, 6));
+												if (pinError) setPinError(null);
+											}}
+											placeholder="Enter 6-digit PIN"
+											disabled={pinBusy || detectingPin}
+											className="h-[34px] flex-1 min-w-0 rounded-full subtle-glass px-3.5 text-[12.5px] ink-primary placeholder:text-ink-muted focus:outline-none"
+										/>
+										<button
+											type="button"
+											onClick={handleDetectQuickPin}
+											disabled={pinBusy || detectingPin}
+											title="Detect PIN via browser location"
+											aria-label="Detect PIN"
+											className="btn-light-pill h-[34px] px-2.5 text-[11.5px] shrink-0 disabled:opacity-50"
+										>
+											<LocateFixed
+												className={`size-3.5 ${detectingPin ? "animate-pulse" : ""}`}
+												aria-hidden="true"
+											/>
+										</button>
+										<button
+											type="submit"
+											disabled={pinBusy || detectingPin}
+											className="btn-dark-pill h-[34px] px-3.5 text-[12px] shrink-0 disabled:opacity-50"
+										>
+											Save
+										</button>
+									</form>
+
+									{pinError && (
+										<p role="alert" className="mt-2 text-[11.5px] text-negative">
+											{pinError}
+										</p>
+									)}
+
+									{defaultAddress && (
+										<div className="mt-2.5 pt-2.5 border-t hairline-border flex justify-end">
+											<button
+												type="button"
+												onClick={() => void handleClearPin()}
+												disabled={pinBusy}
+												className="inline-flex items-center gap-1 text-[11.5px] font-medium ink-muted hover:ink-primary cursor-pointer"
+											>
+												<X className="size-3" aria-hidden="true" />
+												<span>Clear PIN</span>
+											</button>
+										</div>
+									)}
+								</div>
+							)}
+						</div>
+					)}
+
+					{/* Signed-in Desktop Cart Pill */}
+					{isSignedIn && (
+						<Link
+							href="/cart"
+							className={`hidden md:inline-flex relative w-10 h-10 !p-0 no-underline ${
+								pathname === "/cart" ? "btn-dark-pill" : "btn-light-pill"
+							}`}
+							title="Open Universal Cart"
+							aria-label={`Open Universal Cart (${cartCount} items)`}
+						>
+							<ShoppingBag className="size-[18px]" aria-hidden="true" />
+							{cartCount > 0 && (
+								<span className="absolute -top-1.5 -right-1.5 min-w-[19px] h-[19px] px-1 rounded-full btn-dark-pill !text-[10.5px] font-semibold flex items-center justify-center pointer-events-none">
+									{cartCount}
+								</span>
+							)}
+						</Link>
+					)}
+
 					<button
 						type="button"
 						onClick={toggleTheme}
@@ -176,7 +553,10 @@ export function SiteHeader() {
 							<div ref={accountRef} className="relative">
 								<button
 									type="button"
-									onClick={() => setAccountOpen((prev) => !prev)}
+									onClick={() => {
+										setAccountOpen((prev) => !prev);
+										setPinOpen(false);
+									}}
 									aria-haspopup="menu"
 									aria-expanded={accountOpen}
 									className={`btn-light-pill h-[36px] px-3.5 text-[12.5px] max-w-[180px] ${
@@ -244,15 +624,6 @@ export function SiteHeader() {
 						)}
 					</div>
 
-					<a
-						href={SITE_CTA_LINK.href}
-						target="_blank"
-						rel="noopener noreferrer"
-						className="hidden md:inline-flex btn-dark-pill h-[36px] px-4 text-[12.5px] no-underline"
-					>
-						{SITE_CTA_LINK.label}
-					</a>
-
 					<div className="flex items-center md:hidden">
 						<Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
 							<SheetTrigger asChild>
@@ -264,7 +635,7 @@ export function SiteHeader() {
 									<Menu className="size-[18px]" aria-hidden="true" />
 								</button>
 							</SheetTrigger>
-							<SheetContent className="liquid-glass-strong border-l border-hairline">
+							<SheetContent className="liquid-glass-strong border-l border-hairline overflow-y-auto">
 								<SheetHeader>
 									<SheetTitle className="sr-only">Daam</SheetTitle>
 									<BrandLockup
@@ -312,39 +683,117 @@ export function SiteHeader() {
 									{isSessionPending ? (
 										<div className="daam-shimmer mt-1 h-10 w-full rounded-full" />
 									) : user ? (
-										<div className="mt-2 rounded-2xl border border-hairline bg-surface-subtle/60 p-3 flex flex-col gap-2">
-											<div className="flex items-center gap-2.5 px-1">
-												<AccountAvatar
-													key={user.image ?? user.id}
-													imageUrl={user.image}
-													alt={displayName}
-												/>
-												<div className="min-w-0">
-													<p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
-														Signed in as
-													</p>
-													<p className="text-xs font-medium text-ink truncate mt-0.5">
-														{user.email}
-													</p>
+										<div className="mt-2 space-y-2">
+											{/* Mobile Delivery PIN Box */}
+											<div className="rounded-2xl border border-hairline bg-surface-subtle/60 p-3 space-y-2">
+												<div className="flex items-center justify-between gap-2">
+													<span className="inline-flex items-center gap-1.5 text-xs font-semibold text-ink">
+														<MapPin className="size-3.5" aria-hidden="true" />
+														<span>
+															{defaultAddress
+																? formatAddressPillText(defaultAddress)
+																: "Add PIN"}
+														</span>
+													</span>
+													{defaultAddress && (
+														<button
+															type="button"
+															onClick={() => void handleClearPin()}
+															disabled={pinBusy}
+															className="text-[11px] font-medium text-ink-muted hover:text-ink"
+														>
+															Clear
+														</button>
+													)}
 												</div>
+
+												<form onSubmit={handleQuickPinSubmit} className="flex items-center gap-1.5">
+													<input
+														type="text"
+														inputMode="numeric"
+														maxLength={6}
+														value={quickPin}
+														onChange={(e) => {
+															setQuickPin(e.target.value.replace(/\D/g, "").slice(0, 6));
+															if (pinError) setPinError(null);
+														}}
+														placeholder="6-digit PIN"
+														disabled={pinBusy || detectingPin}
+														className="h-8 flex-1 min-w-0 rounded-full border border-hairline bg-surface px-3 text-xs text-ink placeholder:text-ink-muted focus:outline-none"
+													/>
+													<button
+														type="button"
+														onClick={handleDetectQuickPin}
+														disabled={pinBusy || detectingPin}
+														aria-label="Detect PIN"
+														className="btn-light-pill h-8 px-2.5 text-xs shrink-0"
+													>
+														<LocateFixed
+															className={`size-3.5 ${detectingPin ? "animate-pulse" : ""}`}
+															aria-hidden="true"
+														/>
+													</button>
+													<button
+														type="submit"
+														disabled={pinBusy || detectingPin}
+														className="btn-dark-pill h-8 px-3 text-xs shrink-0"
+													>
+														Save
+													</button>
+												</form>
+
+												{pinError && (
+													<p role="alert" className="text-[11px] text-negative">
+														{pinError}
+													</p>
+												)}
 											</div>
-											<Link
-												href="/profile"
-												onClick={() => setMobileOpen(false)}
-												className="btn-light-pill h-9 px-3.5 text-xs justify-center no-underline"
-											>
-												<User className="size-3.5" aria-hidden="true" />
-												<span>Profile</span>
-											</Link>
-											<button
-												type="button"
-												onClick={() => void handleSignOut()}
-												disabled={isSigningOut}
-												className="btn-light-pill h-9 px-3.5 text-xs justify-center"
-											>
-												<LogOut className="size-3.5" aria-hidden="true" />
-												<span>{isSigningOut ? "Signing out…" : "Sign out"}</span>
-											</button>
+
+											<div className="rounded-2xl border border-hairline bg-surface-subtle/60 p-3 flex flex-col gap-2">
+												<div className="flex items-center gap-2.5 px-1">
+													<AccountAvatar
+														key={user.image ?? user.id}
+														imageUrl={user.image}
+														alt={displayName}
+													/>
+													<div className="min-w-0">
+														<p className="text-[11px] font-semibold uppercase tracking-wider text-ink-muted">
+															Signed in as
+														</p>
+														<p className="text-xs font-medium text-ink truncate mt-0.5">
+															{user.email}
+														</p>
+													</div>
+												</div>
+												<Link
+													href="/cart"
+													onClick={() => setMobileOpen(false)}
+													className="btn-light-pill h-9 px-3.5 text-xs justify-between no-underline"
+												>
+													<span className="inline-flex items-center gap-1.5">
+														<ShoppingBag className="size-3.5" aria-hidden="true" />
+														<span>Universal Cart</span>
+													</span>
+													<span className="font-semibold">{cartCount}</span>
+												</Link>
+												<Link
+													href="/profile"
+													onClick={() => setMobileOpen(false)}
+													className="btn-light-pill h-9 px-3.5 text-xs justify-center no-underline"
+												>
+													<User className="size-3.5" aria-hidden="true" />
+													<span>Profile</span>
+												</Link>
+												<button
+													type="button"
+													onClick={() => void handleSignOut()}
+													disabled={isSigningOut}
+													className="btn-light-pill h-9 px-3.5 text-xs justify-center"
+												>
+													<LogOut className="size-3.5" aria-hidden="true" />
+													<span>{isSigningOut ? "Signing out…" : "Sign out"}</span>
+												</button>
+											</div>
 										</div>
 									) : (
 										<Link
@@ -355,16 +804,6 @@ export function SiteHeader() {
 											Sign in
 										</Link>
 									)}
-
-									<a
-										href={SITE_CTA_LINK.href}
-										target="_blank"
-										rel="noopener noreferrer"
-										onClick={() => setMobileOpen(false)}
-										className="btn-dark-pill mt-1 h-10 px-4 text-sm no-underline"
-									>
-										{SITE_CTA_LINK.label}
-									</a>
 
 									<div className="my-2 border-t border-hairline" />
 

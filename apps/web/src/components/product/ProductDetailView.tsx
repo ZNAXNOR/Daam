@@ -10,8 +10,14 @@ import {
 	type StorePlatform,
 	type TimeframeKey,
 } from "@daam/contracts";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Heart } from "lucide-react";
 import { fetchProductVerdicts } from "@/lib/api";
+import { authClient } from "@/src/lib/auth/client";
+import {
+	CART_UPDATED_EVENT,
+	dispatchCartUpdated,
+	type CartItemDto,
+} from "@/src/lib/cart";
 import {
 	formatMarketplaceName,
 	productDetailToViewProps,
@@ -115,8 +121,61 @@ function ProductThumbnail({
 
 export function ProductDetailView({ detail }: { detail: ProductDetailResponse }) {
 	const router = useRouter();
+	const { data: session } = authClient.useSession();
+	const isSignedIn = Boolean(session?.user);
+	const [savedInCart, setSavedInCart] = useState(false);
+	const [savingCart, setSavingCart] = useState(false);
 	const adapted = useMemo(() => productDetailToViewProps(detail), [detail]);
 	const { product, comparisons, historyByTimeframe, stats } = adapted;
+
+	useEffect(() => {
+		if (!isSignedIn) {
+			setSavedInCart(false);
+			return;
+		}
+		const checkSaved = async () => {
+			try {
+				const res = await fetch("/api/v1/user/cart", { cache: "no-store" });
+				if (!res.ok) return;
+				const data = (await res.json()) as { items?: CartItemDto[] };
+				const found = Array.isArray(data.items)
+					? data.items.some((item) => item.productId === product.id)
+					: false;
+				setSavedInCart(found);
+			} catch {
+				// Non-fatal.
+			}
+		};
+		void checkSaved();
+		const onUpdated = () => void checkSaved();
+		window.addEventListener(CART_UPDATED_EVENT, onUpdated);
+		return () => {
+			window.removeEventListener(CART_UPDATED_EVENT, onUpdated);
+		};
+	}, [isSignedIn, product.id]);
+
+	const handleToggleCart = async () => {
+		if (!isSignedIn) {
+			const target = `/product/${encodeURIComponent(product.asin_or_sku || String(product.id))}`;
+			router.push(`/auth/sign-in?callbackUrl=${encodeURIComponent(target)}`);
+			return;
+		}
+		setSavingCart(true);
+		try {
+			const res = savedInCart
+				? await fetch(`/api/v1/user/cart/${product.id}`, { method: "DELETE" })
+				: await fetch("/api/v1/user/cart", {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ productId: product.id, quantity: 1 }),
+					});
+			if (!res.ok) return;
+			setSavedInCart(!savedInCart);
+			dispatchCartUpdated();
+		} finally {
+			setSavingCart(false);
+		}
+	};
 
 	const [timeframe, setTimeframe] = useState<TimeframeKey>("3M");
 	const [selectedMarketplace, setSelectedMarketplace] = useState<string>(
@@ -309,14 +368,33 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 								</div>
 							</div>
 
-							{externalUrl && (
-								<Button asChild>
-									<a href={externalUrl} target="_blank" rel="noopener noreferrer">
-										<span>View on {product.marketplaceLabel}</span>
-										<ExternalLink />
-									</a>
+							<div className="flex flex-wrap items-center gap-2.5">
+								<Button
+									type="button"
+									variant={savedInCart ? "outline" : "outline"}
+									onClick={() => void handleToggleCart()}
+									disabled={savingCart}
+								>
+									<Heart
+										className={`size-4 ${savedInCart ? "fill-[#f43f5e] text-[#f43f5e]" : ""}`}
+										aria-hidden="true"
+									/>
+									<span>{savedInCart ? "Saved in Cart" : "Save to Cart"}</span>
 								</Button>
-							)}
+								{savedInCart && (
+									<Button asChild variant="ghost" size="sm">
+										<Link href="/cart">View Cart →</Link>
+									</Button>
+								)}
+								{externalUrl && (
+									<Button asChild>
+										<a href={externalUrl} target="_blank" rel="noopener noreferrer">
+											<span>View on {product.marketplaceLabel}</span>
+											<ExternalLink />
+										</a>
+									</Button>
+								)}
+							</div>
 						</div>
 					</div>
 				</CardContent>

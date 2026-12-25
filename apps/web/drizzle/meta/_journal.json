@@ -78,6 +78,27 @@
       "when": 1798210936256,
       "tag": "0010_fancy_cyclops",
       "breakpoints": true
+    },
+    {
+      "idx": 11,
+      "version": "7",
+      "when": 1798211680326,
+      "tag": "0011_tough_mac_gargan",
+      "breakpoints": true
+    },
+    {
+      "idx": 12,
+      "version": "7",
+      "when": 1798212677561,
+      "tag": "0012_dazzling_pandemic",
+      "breakpoints": true
+    },
+    {
+      "idx": 13,
+      "version": "7",
+      "when": 1798212886155,
+      "tag": "0013_smart_luminals",
+      "breakpoints": true
     }
   ]
 }

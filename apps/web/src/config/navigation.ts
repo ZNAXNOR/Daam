@@ -42,6 +42,7 @@ export const SITE_FOOTER_LINKS: readonly NavLink[] = [
 export const SITE_SIGNED_IN_FOOTER_LINKS: readonly NavLink[] = [
 	{ label: "Search", href: "/" },
 	{ label: "Data", href: "/data" },
+	{ label: "Cart", href: "/cart" },
 	{ label: "About", href: "/about" },
 	{ label: "Profile", href: "/profile" },
 	{ label: "Privacy", href: "/privacy" },

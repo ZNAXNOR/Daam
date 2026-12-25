@@ -20,6 +20,11 @@ import {
 } from "../config/exclusionLoader";
 import { getActiveSelectorVersion, loadSelectors } from "../config/selectorLoader";
 import type { PageDiagnostic } from "../diagnostics";
+import {
+	DISABLED_CHIP_PLATFORMS_KEY,
+	isPlatformChipDisabled,
+	normalizeDisabledPlatforms,
+} from "../config/postPrefs";
 import { logger } from "../logger";
 import { Chip, type ChipContext, type ChipState } from "../ui/components/Chip";
 import { captureScopedDomHtml } from "../utils/domPruner";
@@ -525,9 +530,11 @@ export async function startMarketplaceRuntime(
 					? devHooks.registerHotkey(snapshotTracker)
 					: () => undefined;
 
+			let chipsDisabled = await isPlatformChipDisabled(initialAdapter.platform);
 			const harvester = new BatchHarvester({
 				adapter: initialAdapter,
 				pageType: "listing",
+				chipsDisabled,
 				enableCarousels: options.enableCarouselsOnListing?.(parsedInitialUrl) ?? false,
 				selectorVersion,
 				isExcludedUrl: (url) =>
@@ -535,6 +542,18 @@ export async function startMarketplaceRuntime(
 				...createDevHarvesterHooks(snapshotTracker),
 			});
 			harvester.start();
+			const onListingPrefsChanged = (
+				changes: Record<string, { newValue?: unknown }>,
+				areaName: string,
+			) => {
+				if (areaName !== "local" || !changes[DISABLED_CHIP_PLATFORMS_KEY]) return;
+				const nextDisabled = normalizeDisabledPlatforms(
+					changes[DISABLED_CHIP_PLATFORMS_KEY].newValue,
+				);
+				chipsDisabled = nextDisabled.includes(initialAdapter.platform);
+				harvester.setChipsDisabled(chipsDisabled);
+			};
+			browser.storage.onChanged.addListener(onListingPrefsChanged);
 			const disposeSelectorDebug = configureSelectorDebug(harvester);
 			const bridgeController = createBridgeController(initialAdapter, options);
 
@@ -736,9 +755,11 @@ export async function startMarketplaceRuntime(
 			null;
 
 		let pdpAbortController = new AbortController();
+		let chipsDisabled = await isPlatformChipDisabled(initialAdapter.platform);
 		const carouselHarvester = new BatchHarvester({
 			adapter: initialAdapter,
 			pageType: "pdp",
+			chipsDisabled,
 			enableCarousels: true,
 			mainProductId: initialMainProductId,
 			selectorVersion,
@@ -1339,30 +1360,50 @@ export async function startMarketplaceRuntime(
 		};
 		browser.runtime.onMessage.addListener(onPdpMessage);
 
-		const anchor = await waitForAnchor();
-		if (!anchor) {
+		const anchor = chipsDisabled ? null : await waitForAnchor();
+		if (!chipsDisabled && !anchor) {
 			logger.chipMountFailed();
 			mountFailureLogged = true;
 			return;
 		}
 
-		let host = document.getElementById(CHIP_HOST_ID);
-		if (!host) {
-			host = document.createElement("div");
-			host.id = CHIP_HOST_ID;
+		if (!chipsDisabled && anchor) {
+			let host = document.getElementById(CHIP_HOST_ID);
+			if (!host) {
+				host = document.createElement("div");
+				host.id = CHIP_HOST_ID;
+				host.dataset.daamUi = "true";
+				host.style.cssText = "display:block;width:fit-content;margin:6px 0;";
+				mountChipHost(anchor, host, initialAdapter.platform);
+			}
 			host.dataset.daamUi = "true";
-			host.style.cssText = "display:block;width:fit-content;margin:6px 0;";
-			mountChipHost(anchor, host, initialAdapter.platform);
+			host.style.display = "block";
+			chipHost = host;
+			const shadowRoot = host.shadowRoot ?? host.attachShadow({ mode: "open" });
+			chip = new Chip(
+				shadowRoot,
+				currentState ?? { status: "loading", context: makeContext(initialUrlProductId) },
+				() => retryCurrent(),
+			);
 		}
-		host.dataset.daamUi = "true";
-		host.style.display = "block";
-		chipHost = host;
-		const shadowRoot = host.shadowRoot ?? host.attachShadow({ mode: "open" });
-		chip = new Chip(
-			shadowRoot,
-			currentState ?? { status: "loading", context: makeContext(initialUrlProductId) },
-			() => retryCurrent(),
-		);
+
+		const onPdpPrefsChanged = (
+			changes: Record<string, { newValue?: unknown }>,
+			areaName: string,
+		) => {
+			if (areaName !== "local" || !changes[DISABLED_CHIP_PLATFORMS_KEY]) return;
+			const nextDisabled = normalizeDisabledPlatforms(
+				changes[DISABLED_CHIP_PLATFORMS_KEY].newValue,
+			);
+			const nowDisabled = nextDisabled.includes(initialAdapter.platform);
+			carouselHarvester.setChipsDisabled(nowDisabled);
+			if (nowDisabled && chipHost) {
+				chipHost.remove();
+				chipHost = null;
+				chip = null;
+			}
+		};
+		browser.storage.onChanged.addListener(onPdpPrefsChanged);
 
 		void waitForPageQuiet(DEFAULT_PAGE_QUIET_GRACE_MS, pdpAbortController.signal).then(() => {
 			if (pdpAbortController.signal.aborted) {

@@ -69,6 +69,13 @@ import type {
 	GetMiniVerdictsMessage,
 	RefreshConfigMessage,
 } from "../src/harvesting/messages";
+import {
+	getDisabledChipPlatforms,
+	getDisabledPostPlatforms,
+	isPlatformPostDisabled,
+	setDisabledChipPlatforms,
+	setDisabledPostPlatforms,
+} from "../src/config/postPrefs";
 import { computeDHashFromUrl } from "../src/hashing/dhash";
 import type { SnapshotRequest } from "../src/utils/devSnapshot";
 import { logger } from "../src/logger";
@@ -123,6 +130,16 @@ interface SelfHealSnapshotSendMessage {
 	payload: SelfHealSnapshotRequest;
 }
 
+interface GetPostPrefsMessage {
+	type: "GET_POST_PREFS";
+}
+
+interface SetPostPrefsMessage {
+	type: "SET_POST_PREFS";
+	disabledPlatforms: unknown;
+	disabledChipPlatforms?: unknown;
+}
+
 type DaamRuntimeMessage =
 	| ProductMessage
 	| BatchIngestMessage
@@ -136,7 +153,9 @@ type DaamRuntimeMessage =
 	| ReportTabDiagnosticMessage
 	| DevSnapshotSendMessage
 	| DevSnapshotResolveMessage
-	| SelfHealSnapshotSendMessage;
+	| SelfHealSnapshotSendMessage
+	| GetPostPrefsMessage
+	| SetPostPrefsMessage;
 
 const DEBOUNCE_MS = 5 * 60 * 1000;
 const REQUEST_TIMEOUT_MS = 12_000;
@@ -158,7 +177,7 @@ const BATCH_REQUEST_ATTEMPTS = 5;
 const MIN_ALARM_DELAY_MS = 30_000;
 const MAX_RETRY_DELAY_MS = 5 * 60 * 1000;
 const DEV_SNAPSHOT_TIMEOUT_MS = 2_000;
-const API_URL = (import.meta.env.WXT_API_URL ?? "http://localhost:3000").replace(/\/$/, "");
+const API_URL = (import.meta.env.WXT_API_URL ?? "http://localhost:3002").replace(/\/$/, "");
 const WEB_URL = (import.meta.env.WXT_WEB_URL ?? API_URL).replace(/\/$/, "");
 const WELCOME_SHOWN_KEY = "daam_welcome_shown";
 const USER_CONTRIBUTIONS_KEY = "daam_user_contributions";
@@ -802,7 +821,33 @@ async function resolveImageHash(
 	return computed;
 }
 
+async function purgeDisabledQueues(disabled: readonly StorePlatform[]): Promise<void> {
+	if (disabled.length === 0) return;
+	const disabledSet = new Set<StorePlatform>(disabled);
+	await updatePendingQueue((queue) => {
+		for (const [key, item] of Object.entries(queue)) {
+			if (disabledSet.has(item.payload.platform)) {
+				delete queue[key];
+			}
+		}
+	});
+	await updatePendingBatchQueue((queue) => {
+		for (const [batchId, batch] of Object.entries(queue)) {
+			if (disabledSet.has(batch.platform)) {
+				delete queue[batchId];
+			}
+		}
+	});
+}
+
 async function enqueueIngestion(payload: ProductPayload): Promise<unknown> {
+	if (await isPlatformPostDisabled(payload.platform)) {
+		return {
+			success: true,
+			action: "SKIPPED_DISABLED_BY_USER",
+			productId: payload.productId,
+		};
+	}
 	const imageHash =
 		payload.imageHash ?? (await resolveImageHash(payload.productId, payload.imageUrl));
 	const enrichedPayload: ProductPayload = imageHash ? { ...payload, imageHash } : payload;
@@ -840,6 +885,10 @@ async function flushPendingIngestions(): Promise<void> {
 	const flush = (async () => {
 		const pendingEntries = Object.entries(await readPendingQueue());
 		for (const [key, value] of pendingEntries) {
+			if (await isPlatformPostDisabled(value.payload.platform)) {
+				await removePendingIfCurrent(key, value);
+				continue;
+			}
 			if (value.attempts < REQUEST_ATTEMPTS && value.nextAttemptAt <= Date.now()) {
 				await processPendingIngestion(key, value);
 			}
@@ -1437,6 +1486,25 @@ async function sendBatchIngestion(
 			verdicts: {},
 		} satisfies BatchIngestResponse;
 	}
+	if (await isPlatformPostDisabled(parsedPlatform.data)) {
+		if (message.batchId) {
+			await removePendingBatch(message.batchId);
+		}
+		const productIds = Array.from(new Set(validItems.map((item) => item.productId)));
+		const verdictsResult =
+			productIds.length > 0
+				? await getMiniVerdictsFromCacheOrApi({
+						type: "GET_MINI_VERDICTS",
+						platform: parsedPlatform.data,
+						ids: productIds,
+					})
+				: { verdicts: {} };
+		return {
+			ingestedCount: 0,
+			skippedCount: validItems.length + invalidItems.length,
+			verdicts: verdictsResult.verdicts,
+		} satisfies BatchIngestResponse;
+	}
 	const requestBody = {
 		platform: parsedPlatform.data,
 		items: validItems,
@@ -1602,7 +1670,15 @@ async function sendBatchIngestion(
 
 async function flushPendingBatchQueue(): Promise<void> {
 	const batches = await readPendingBatches();
-	const due = Object.values(batches)
+	const activeBatches: PendingBatch[] = [];
+	for (const batch of Object.values(batches)) {
+		if (await isPlatformPostDisabled(batch.platform)) {
+			await removePendingBatch(batch.batchId);
+			continue;
+		}
+		activeBatches.push(batch);
+	}
+	const due = activeBatches
 		.filter(
 			(batch) => batch.attempts < BATCH_REQUEST_ATTEMPTS && batch.nextAttemptAt <= Date.now(),
 		)
@@ -1887,6 +1963,22 @@ async function handleRuntimeMessage(
 			}
 		}
 	}
+	if (message.type === "GET_POST_PREFS") {
+		const [disabledPlatforms, disabledChipPlatforms] = await Promise.all([
+			getDisabledPostPlatforms(),
+			getDisabledChipPlatforms(),
+		]);
+		return { disabledPlatforms, disabledChipPlatforms };
+	}
+	if (message.type === "SET_POST_PREFS") {
+		const disabledPlatforms = await setDisabledPostPlatforms(message.disabledPlatforms);
+		const disabledChipPlatforms =
+			message.disabledChipPlatforms !== undefined
+				? await setDisabledChipPlatforms(message.disabledChipPlatforms)
+				: await getDisabledChipPlatforms();
+		await purgeDisabledQueues(disabledPlatforms);
+		return { disabledPlatforms, disabledChipPlatforms };
+	}
 	if (message.type === "INGEST") {
 		return enqueueIngestion(message.payload);
 	}
@@ -1919,8 +2011,32 @@ async function openWelcomeOnceOnInstall(): Promise<void> {
 	}
 }
 
+async function injectWebBridgeIntoOpenDaamTabs(): Promise<void> {
+	if (!/^https?:\/\//i.test(WEB_URL)) return;
+	try {
+		const parsed = new URL(WEB_URL);
+		const urlPatterns =
+			parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1"
+				? ["http://localhost/*", "http://127.0.0.1/*"]
+				: [`${parsed.origin}/*`];
+		const tabs = await browser.tabs.query({ url: urlPatterns });
+		for (const tab of tabs) {
+			if (typeof tab.id !== "number") continue;
+			await browser.scripting
+				.executeScript({
+					target: { tabId: tab.id },
+					files: ["/content-scripts/web-bridge.js"],
+				})
+				.catch(() => {});
+		}
+	} catch {
+		// Non-fatal: never block startup/install if scripting injection is unavailable.
+	}
+}
+
 export default defineBackground(() => {
 	registerUninstallUrl();
+	void injectWebBridgeIntoOpenDaamTabs();
 	browser.alarms.onAlarm.addListener((alarm) => {
 		if (alarm.name === RETRY_ALARM) {
 			void flushPendingIngestions();
@@ -1942,12 +2058,14 @@ export default defineBackground(() => {
 	});
 	browser.runtime.onStartup.addListener(() => {
 		registerUninstallUrl();
+		void injectWebBridgeIntoOpenDaamTabs();
 		void refreshConfigsIfStale();
 		void browser.alarms.create(CONFIG_REFRESH_ALARM, { periodInMinutes: 12 * 60 });
 		void scheduleRetry(Date.now() + MIN_ALARM_DELAY_MS);
 	});
 	browser.runtime.onInstalled.addListener((details) => {
 		registerUninstallUrl();
+		void injectWebBridgeIntoOpenDaamTabs();
 		void getInstallId().catch(() => logger.dataSendFailed());
 		void refreshConfigsIfStale();
 		void browser.alarms.create(CONFIG_REFRESH_ALARM, { periodInMinutes: 12 * 60 });
@@ -1999,6 +2117,8 @@ export default defineBackground(() => {
 			message.type === "INSPECT_ACTIVE_TAB" ||
 			message.type === "TRIGGER_MANUAL_FETCH" ||
 			message.type === "FETCH_PRODUCT_INTELLIGENCE" ||
+			message.type === "GET_POST_PREFS" ||
+			message.type === "SET_POST_PREFS" ||
 			message.type === "INGEST";
 		if (!isAsyncMessage) {
 			return false;

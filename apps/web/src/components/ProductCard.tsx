@@ -1,6 +1,7 @@
 "use client";
 
 import { useState } from "react";
+import { Heart } from "lucide-react";
 import type { Product } from "@/lib/api";
 import type { VerdictBadgeProps } from "@/lib/adapters/catalogAdapter";
 import { formatINR } from "@/lib/format";
@@ -14,12 +15,10 @@ export interface ProductCardProps {
 	mrp?: number | null;
 	inStock?: boolean;
 	verdict?: VerdictBadgeProps | null;
-	liked?: boolean;
-	quantity?: number;
+	savedInCart?: boolean;
+	isSavingCart?: boolean;
+	onToggleSave?: () => void;
 	onOpen: (triggerEl: HTMLElement) => void;
-	onToggleWishlist?: () => void;
-	onIncrementCart?: () => void;
-	onDecrementCart?: () => void;
 }
 
 function CardThumbnail({ product }: { product: ProductCardProps["product"] }) {
@@ -61,12 +60,10 @@ export function ProductCard({
 	mrp,
 	inStock = true,
 	verdict = null,
-	liked = false,
-	quantity = 0,
+	savedInCart = false,
+	isSavingCart = false,
+	onToggleSave,
 	onOpen,
-	onToggleWishlist,
-	onIncrementCart,
-	onDecrementCart,
 }: ProductCardProps) {
 	const hasValidMin = typeof minPrice === "number" && Number.isFinite(minPrice) && minPrice > 0;
 	const hasRange =
@@ -86,7 +83,6 @@ export function ProductCard({
 		offerCount > 1
 			? `${offerCount} stores`
 			: marketplaceLabel || (offerCount === 1 ? "1 store" : "Tracked");
-	const showCartControls = Boolean(onIncrementCart && onDecrementCart);
 
 	return (
 		<article
@@ -97,30 +93,24 @@ export function ProductCard({
 				<div className="relative subtle-glass rounded-[18px] h-[176px] flex items-center justify-center overflow-hidden p-2">
 					<CardThumbnail key={product.imageUrl ?? product.id} product={product} />
 
-					{onToggleWishlist && (
+					{onToggleSave && (
 						<button
 							type="button"
 							onClick={(e) => {
+								e.preventDefault();
 								e.stopPropagation();
-								onToggleWishlist();
+								onToggleSave();
 							}}
-							className="absolute top-3 right-3 w-8 h-8 rounded-full liquid-glass flex items-center justify-center ink-primary hover:text-rose-500 transition cursor-pointer"
-							aria-label="Save product"
+							disabled={isSavingCart}
+							aria-label={savedInCart ? "Saved in Cart" : "Save to Cart"}
+							aria-pressed={savedInCart}
+							title={savedInCart ? "Saved in Cart" : "Save to Cart"}
+							className="absolute top-3 right-3 z-10 w-8 h-8 rounded-full liquid-glass flex items-center justify-center ink-primary hover:scale-105 transition cursor-pointer disabled:opacity-50"
 						>
-							<svg
-								className="w-4 h-4"
-								fill={liked ? "#f43f5e" : "none"}
-								stroke={liked ? "#f43f5e" : "currentColor"}
-								strokeWidth={1.9}
-								viewBox="0 0 24 24"
+							<Heart
+								className={`size-4 ${savedInCart ? "fill-[#f43f5e] text-[#f43f5e]" : ""}`}
 								aria-hidden="true"
-							>
-								<path
-									strokeLinecap="round"
-									strokeLinejoin="round"
-									d="M12 20.5s-7-4.35-7-9.5a4 4 0 017-2.6A4 4 0 0119 11c0 5.15-7 9.5-7 9.5z"
-								/>
-							</svg>
+							/>
 						</button>
 					)}
 
@@ -172,43 +162,6 @@ export function ProductCard({
 					</div>
 				</div>
 			</div>
-
-			{showCartControls && (
-				<div
-					onClick={(e) => e.stopPropagation()}
-					className="mt-3.5 flex items-center justify-end gap-2"
-				>
-					{quantity > 0 ? (
-						<div className="qty-stepper-pill h-[34px] min-w-[96px]">
-							<button
-								type="button"
-								onClick={onDecrementCart}
-								className="qty-stepper-btn"
-								aria-label="Decrease quantity"
-							>
-								−
-							</button>
-							<span className="px-2 text-[12.5px] font-semibold">{quantity}</span>
-							<button
-								type="button"
-								onClick={onIncrementCart}
-								className="qty-stepper-btn"
-								aria-label="Increase quantity"
-							>
-								+
-							</button>
-						</div>
-					) : (
-						<button
-							type="button"
-							onClick={onIncrementCart}
-							className="btn-light-pill h-[34px] px-4 text-[12px]"
-						>
-							+ Add
-						</button>
-					)}
-				</div>
-			)}
 		</article>
 	);
 }

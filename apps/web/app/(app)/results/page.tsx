@@ -11,6 +11,12 @@ import {
 	productRowToCardProps,
 	verdictToBadgeProps,
 } from "@/lib/adapters/catalogAdapter";
+import { authClient } from "@/src/lib/auth/client";
+import {
+	CART_UPDATED_EVENT,
+	dispatchCartUpdated,
+	type CartItemDto,
+} from "@/src/lib/cart";
 import { ProductCard } from "@/components/ProductCard";
 import { SearchBar } from "@/components/SearchBar";
 import { Button } from "@/src/components/ui/button";
@@ -128,6 +134,11 @@ function ResultsContent() {
 	const searchParams = useSearchParams();
 	const searchZoneRef = useRef<HTMLDivElement>(null);
 	const requestIdRef = useRef(0);
+	const { data: session } = authClient.useSession();
+	const isSignedIn = Boolean(session?.user);
+
+	const [savedProductIds, setSavedProductIds] = useState<Set<number>>(new Set());
+	const [savingProductIds, setSavingProductIds] = useState<Set<number>>(new Set());
 
 	const queryParam = searchParams.get("q") ?? "";
 	const activeCategory = normalizeCategory(searchParams.get("category"));
@@ -144,6 +155,66 @@ function ResultsContent() {
 	useEffect(() => {
 		setDraftQuery(queryParam);
 	}, [queryParam]);
+
+	useEffect(() => {
+		if (!isSignedIn) {
+			setSavedProductIds(new Set());
+			return;
+		}
+		const loadSavedCartIds = async () => {
+			try {
+				const res = await fetch("/api/v1/user/cart", { cache: "no-store" });
+				if (!res.ok) return;
+				const data = (await res.json()) as { items?: CartItemDto[] };
+				const ids = new Set<number>(
+					Array.isArray(data.items) ? data.items.map((item) => item.productId) : [],
+				);
+				setSavedProductIds(ids);
+			} catch {
+				// Non-fatal.
+			}
+		};
+		void loadSavedCartIds();
+		const onCartUpdated = () => void loadSavedCartIds();
+		window.addEventListener(CART_UPDATED_EVENT, onCartUpdated);
+		return () => {
+			window.removeEventListener(CART_UPDATED_EVENT, onCartUpdated);
+		};
+	}, [isSignedIn]);
+
+	const handleToggleSave = async (productId: number) => {
+		if (!isSignedIn) {
+			const qs = searchParams.toString();
+			const callback = `/results${qs ? `?${qs}` : ""}`;
+			router.push(`/auth/sign-in?callbackUrl=${encodeURIComponent(callback)}`);
+			return;
+		}
+		const isCurrentlySaved = savedProductIds.has(productId);
+		setSavingProductIds((prev) => new Set(prev).add(productId));
+		try {
+			const res = isCurrentlySaved
+				? await fetch(`/api/v1/user/cart/${productId}`, { method: "DELETE" })
+				: await fetch("/api/v1/user/cart", {
+						method: "POST",
+						headers: { "content-type": "application/json" },
+						body: JSON.stringify({ productId, quantity: 1 }),
+					});
+			if (!res.ok) return;
+			setSavedProductIds((prev) => {
+				const next = new Set(prev);
+				if (isCurrentlySaved) next.delete(productId);
+				else next.add(productId);
+				return next;
+			});
+			dispatchCartUpdated();
+		} finally {
+			setSavingProductIds((prev) => {
+				const next = new Set(prev);
+				next.delete(productId);
+				return next;
+			});
+		}
+	};
 
 	useEffect(() => {
 		if (!isCategoryOpen) return;
@@ -461,6 +532,9 @@ function ResultsContent() {
 								key={row.id}
 								{...cardProps}
 								verdict={verdict}
+								savedInCart={savedProductIds.has(row.id)}
+								isSavingCart={savingProductIds.has(row.id)}
+								onToggleSave={() => void handleToggleSave(row.id)}
 								onOpen={() => router.push(href)}
 							/>
 						);

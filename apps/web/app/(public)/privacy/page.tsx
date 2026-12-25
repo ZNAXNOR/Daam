@@ -30,12 +30,13 @@ export default function PrivacyPage() {
 						<h2 className="text-base font-semibold text-ink">1. Plain-English Overview</h2>
 						<p className="text-sm leading-relaxed text-ink-secondary">
 							Daam is an open-source price-intelligence tool designed to verify retail
-							discounts without tracking you. The platform operates with{" "}
+							discounts without tracking you. The browser extension operates with{" "}
 							<strong className="font-semibold text-ink">
-								zero user accounts, zero ad-tracking cookies, zero personal browsing history
-								tracking, and zero GPS or reverse-geocoding calls
+								no mandatory account, zero ad-tracking cookies, zero personal browsing
+								history tracking, and zero GPS or reverse-geocoding calls
 							</strong>
-							.
+							. Optional Daam Web accounts (via Neon Managed Better Auth) are used solely
+							if you choose to sign in on the web hub.
 						</p>
 					</section>
 
@@ -66,6 +67,37 @@ export default function PrivacyPage() {
 									. Uninstalling the extension removes them immediately.
 								</p>
 							</div>
+							<div className="rounded-2xl border border-hairline bg-surface-subtle/60 p-4 sm:col-span-2">
+								<h3 className="text-sm font-semibold text-ink">
+									C. Optional Daam Web Account &amp; PIN Codes (Opt-In Only)
+								</h3>
+								<p className="mt-1 text-sm leading-relaxed text-ink-secondary">
+									If you optionally sign in on the Daam web app via Email &amp; Password
+									or Google OAuth (powered by Neon Managed Better Auth), Daam stores your
+									display name, email address, optional profile avatar URL, and active
+									session records solely to provide your account and{" "}
+									<code className="font-mono text-xs text-ink">/profile</code> controls.
+									Optional PIN codes and delivery addresses are stored only when
+									explicitly entered by a signed-in user, can be cleared or deleted anytime
+									from <code className="font-mono text-xs text-ink">/profile</code>, and
+									are never sent to extension telemetry. If you click the opt-in{" "}
+									<strong className="font-semibold text-ink">Detect PIN</strong> button,
+									your browser coordinates are used ephemerally server-side solely to
+									resolve a 6-digit PIN code and are immediately discarded without being
+									stored. Signed-in users may also save products to their{" "}
+									<code className="font-mono text-xs text-ink">/cart</code> and customize
+									an optional public{" "}
+									<code className="font-mono text-xs text-ink">/u/[handle]</code> Profile
+									Pass (which can be switched to private anytime from{" "}
+									<code className="font-mono text-xs text-ink">/profile</code>). You can
+									also pause or enable anonymous price contributions (
+									<code className="font-mono text-xs text-ink">POST</code>) per store
+									anytime from <code className="font-mono text-xs text-ink">/profile</code>;
+									those toggles are stored locally in your browser extension while deal
+									verdicts (<code className="font-mono text-xs text-ink">GET</code>) remain
+									available on every store.
+								</p>
+							</div>
 						</div>
 					</section>
 
@@ -79,8 +111,8 @@ export default function PrivacyPage() {
 								unsupported tabs.
 							</li>
 							<li>
-								User accounts, names, email addresses, passwords, authentication cookies,
-								or OTPs.
+								Mandatory user accounts or personal browsing profiles for using the
+								extension.
 							</li>
 							<li>
 								GPS coordinates, device location history, or reverse-geocoding lookups.

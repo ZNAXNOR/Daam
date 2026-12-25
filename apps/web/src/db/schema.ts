@@ -166,6 +166,67 @@ export const uninstallFeedback = pgTable("uninstall_feedback", {
 		.defaultNow(),
 });
 
+export const userAddresses = pgTable(
+	"user_addresses",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		userId: text("user_id").notNull(),
+		label: text(),
+		pincode: text().notNull(),
+		city: text(),
+		addressLine: text("address_line"),
+		isDefault: boolean("is_default").notNull().default(false),
+		createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+			.notNull()
+			.defaultNow(),
+		updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+			.notNull()
+			.defaultNow(),
+	},
+	(table) => [index("user_addresses_user_id_idx").on(table.userId)],
+);
+
+export const userCartItems = pgTable(
+	"user_cart_items",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		userId: text("user_id").notNull(),
+		productId: integer("product_id")
+			.notNull()
+			.references(() => products.id, { onDelete: "cascade" }),
+		quantity: integer().notNull().default(1),
+		savedPrice: integer("saved_price"),
+		targetPrice: integer("target_price"),
+		createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+			.notNull()
+			.defaultNow(),
+		updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+			.notNull()
+			.defaultNow(),
+	},
+	(table) => [
+		uniqueIndex("user_cart_items_user_product_idx").on(table.userId, table.productId),
+		index("user_cart_items_user_id_idx").on(table.userId),
+	],
+);
+
+export const userProfiles = pgTable("user_profiles", {
+	id: integer().primaryKey().generatedAlwaysAsIdentity(),
+	userId: text("user_id").notNull().unique(),
+	handle: text().notNull().unique(),
+	displayName: text("display_name"),
+	avatarUrl: text("avatar_url"),
+	bio: text(),
+	passAccent: text("pass_accent").notNull().default("#15171c"),
+	isPublic: boolean("is_public").notNull().default(true),
+	createdAt: timestamp("created_at", { withTimezone: true, mode: "date" })
+		.notNull()
+		.defaultNow(),
+	updatedAt: timestamp("updated_at", { withTimezone: true, mode: "date" })
+		.notNull()
+		.defaultNow(),
+});
+
 export type Platform = typeof platforms.$inferSelect;
 export type NewPlatform = typeof platforms.$inferInsert;
 export type Seller = typeof sellers.$inferSelect;
@@ -178,3 +239,9 @@ export type ReportedIssue = typeof reportedIssues.$inferSelect;
 export type NewReportedIssue = typeof reportedIssues.$inferInsert;
 export type UninstallFeedback = typeof uninstallFeedback.$inferSelect;
 export type NewUninstallFeedback = typeof uninstallFeedback.$inferInsert;
+export type UserAddress = typeof userAddresses.$inferSelect;
+export type NewUserAddress = typeof userAddresses.$inferInsert;
+export type UserCartItem = typeof userCartItems.$inferSelect;
+export type NewUserCartItem = typeof userCartItems.$inferInsert;
+export type UserProfile = typeof userProfiles.$inferSelect;
+export type NewUserProfile = typeof userProfiles.$inferInsert;
