@@ -156,3 +156,4 @@ web-ext.config.ts
 
 # Local development extraction snapshots
 .debug-snapshots/
+.neon
