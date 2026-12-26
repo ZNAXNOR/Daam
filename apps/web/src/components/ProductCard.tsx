@@ -1,10 +1,10 @@
 "use client";
 
 import { useState } from "react";
-import { ShoppingBag } from "lucide-react";
 import type { Product } from "@/lib/api";
 import type { VerdictBadgeProps } from "@/lib/adapters/catalogAdapter";
-import { formatINR } from "@/lib/format";
+import { cleanDisplayTitle, formatINR } from "@/lib/format";
+import { QuantityStepper } from "@/components/QuantityStepper";
 
 export interface ProductCardProps {
 	product: Pick<Product, "id" | "name" | "variant" | "imageUrl">;
@@ -15,20 +15,27 @@ export interface ProductCardProps {
 	mrp?: number | null;
 	inStock?: boolean;
 	verdict?: VerdictBadgeProps | null;
-	savedInCart?: boolean;
-	isSavingCart?: boolean;
-	onToggleSave?: () => void;
+	cartQuantity?: number;
+	isUpdatingCart?: boolean;
+	onIncrementCart?: () => void;
+	onDecrementCart?: () => void;
 	onOpen: (triggerEl: HTMLElement) => void;
 }
 
-function CardThumbnail({ product }: { product: ProductCardProps["product"] }) {
+function CardThumbnail({
+	product,
+	displayName,
+}: {
+	product: ProductCardProps["product"];
+	displayName: string;
+}) {
 	const [imgFailed, setImgFailed] = useState(false);
 
 	if (product.imageUrl && !imgFailed) {
 		return (
 			<img
 				src={product.imageUrl}
-				alt={product.name}
+				alt={displayName}
 				loading="lazy"
 				onError={() => setImgFailed(true)}
 				className="w-[144px] h-[144px] object-contain transition-transform duration-300 group-hover:scale-105"
@@ -36,7 +43,7 @@ function CardThumbnail({ product }: { product: ProductCardProps["product"] }) {
 		);
 	}
 
-	const initials = (product.name || product.variant || "DA")
+	const initials = (displayName || product.variant || "DA")
 		.trim()
 		.slice(0, 2)
 		.toUpperCase();
@@ -49,7 +56,7 @@ function CardThumbnail({ product }: { product: ProductCardProps["product"] }) {
 }
 
 /**
- * Search results grid card supporting both multi-store and single-store Neon rows.
+ * Search results grid card with live verdict badge, price/MRP, and bottom pill `QuantityStepper`.
  */
 export function ProductCard({
 	product,
@@ -60,11 +67,13 @@ export function ProductCard({
 	mrp,
 	inStock = true,
 	verdict = null,
-	savedInCart = false,
-	isSavingCart = false,
-	onToggleSave,
+	cartQuantity = 0,
+	isUpdatingCart = false,
+	onIncrementCart,
+	onDecrementCart,
 	onOpen,
 }: ProductCardProps) {
+	const displayName = cleanDisplayTitle(product.name);
 	const hasValidMin = typeof minPrice === "number" && Number.isFinite(minPrice) && minPrice > 0;
 	const hasRange =
 		hasValidMin &&
@@ -91,33 +100,11 @@ export function ProductCard({
 		>
 			<div>
 				<div className="relative subtle-glass rounded-[18px] h-[176px] flex items-center justify-center overflow-hidden p-2">
-					<CardThumbnail key={product.imageUrl ?? product.id} product={product} />
-
-					{onToggleSave && (
-						<button
-							type="button"
-							onClick={(e) => {
-								e.preventDefault();
-								e.stopPropagation();
-								onToggleSave();
-							}}
-							disabled={isSavingCart}
-							aria-label={savedInCart ? "In Cart" : "Add to Cart"}
-							aria-pressed={savedInCart}
-							title={savedInCart ? "In Cart" : "Add to Cart"}
-							className={`absolute top-3 right-3 z-10 w-8 h-8 rounded-full border flex items-center justify-center hover:scale-105 transition cursor-pointer disabled:opacity-50 ${
-								savedInCart
-									? "bg-primary text-on-primary border-primary shadow-pill-dark"
-									: "liquid-glass border-transparent ink-primary"
-							}`}
-						>
-							<ShoppingBag
-								className="size-4"
-								strokeWidth={savedInCart ? 2.25 : 1.9}
-								aria-hidden="true"
-							/>
-						</button>
-					)}
+					<CardThumbnail
+						key={product.imageUrl ?? product.id}
+						product={product}
+						displayName={displayName}
+					/>
 
 					<span className="absolute bottom-3 left-3 liquid-glass rounded-full px-3 py-1 text-[11px] font-medium ink-primary">
 						{badgeText}
@@ -134,7 +121,7 @@ export function ProductCard({
 
 				<div className="mt-3.5 px-1">
 					<h3 className="text-[15px] font-semibold ink-primary leading-snug truncate">
-						{product.name}
+						{displayName}
 					</h3>
 					<p className="text-[12px] ink-secondary font-normal mt-0.5 truncate">
 						{product.variant}
@@ -167,6 +154,18 @@ export function ProductCard({
 					</div>
 				</div>
 			</div>
+
+			{onIncrementCart && onDecrementCart && (
+				<QuantityStepper
+					quantity={cartQuantity}
+					size="sm"
+					disabled={isUpdatingCart}
+					onIncrement={onIncrementCart}
+					onDecrement={onDecrementCart}
+					className="mt-3.5"
+					stopPropagation
+				/>
+			)}
 		</article>
 	);
 }

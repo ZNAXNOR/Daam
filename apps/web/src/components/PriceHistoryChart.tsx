@@ -15,11 +15,11 @@ export interface PriceHistoryChartProps {
 }
 
 const WIDTH = 640;
-const HEIGHT = 220;
-const PAD_LEFT = 56;
-const PAD_RIGHT = 20;
-const PAD_TOP = 20;
-const PAD_BOTTOM = 32;
+const HEIGHT = 150;
+const PAD_LEFT = 54;
+const PAD_RIGHT = 18;
+const PAD_TOP = 18;
+const PAD_BOTTOM = 24;
 
 function formatShortDate(iso?: string): string {
 	if (!iso) return "";
@@ -131,8 +131,11 @@ export function PriceHistoryChart({
 	if (validPoints.length === 0) {
 		return (
 			<div className="flex flex-col gap-3">
-				{timeframeControls && <div className="flex justify-end">{timeframeControls}</div>}
-				<div className="flex h-48 items-center justify-center rounded-xl border border-hairline bg-surface-subtle/60 px-6 text-center text-sm text-ink-secondary">
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<span className="text-xs font-semibold ink-primary">Price History</span>
+					{timeframeControls}
+				</div>
+				<div className="flex items-center justify-center rounded-xl border border-hairline bg-surface-subtle/60 px-6 py-6 text-center text-sm text-ink-secondary">
 					No price snapshots recorded in this timeframe yet.
 				</div>
 			</div>
@@ -143,8 +146,13 @@ export function PriceHistoryChart({
 		const only = validPoints[0];
 		return (
 			<div className="flex flex-col gap-3">
-				{timeframeControls && <div className="flex justify-end">{timeframeControls}</div>}
-				<div className="flex h-48 flex-col items-center justify-center gap-1.5 rounded-xl border border-hairline bg-surface-subtle/60 px-6 text-center">
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<span className="text-xs font-semibold ink-primary">
+						{storeLabel || "Price History"}
+					</span>
+					{timeframeControls}
+				</div>
+				<div className="flex flex-col items-center justify-center gap-1 rounded-xl border border-hairline bg-surface-subtle/60 px-6 py-6 text-center">
 					<p className="text-sm font-medium text-ink">
 						Only 1 price snapshot recorded for {storeLabel || "this store"} (
 						{formatINR(only.price)} on {formatFullDate(only.timestamp)}).
@@ -160,115 +168,127 @@ export function PriceHistoryChart({
 	const hovered = activeIndex !== null ? geometry.coords[activeIndex] ?? null : null;
 	const firstDate = formatShortDate(validPoints[0].timestamp);
 	const lastDate = formatShortDate(validPoints[validPoints.length - 1].timestamp);
+	const hoveredXPct = hovered ? (hovered.x / WIDTH) * 100 : 50;
+	const hoveredYPct = hovered ? (hovered.y / HEIGHT) * 100 : 50;
+	const flipTooltipBelow = hoveredYPct < 28;
 
 	return (
 		<div className="relative w-full">
-			<div className="mb-2 flex min-h-6 flex-wrap items-center justify-between gap-2 text-xs text-ink-secondary">
-				<span>
-					{hovered ? (
-						<span className="font-medium text-ink">
-							{formatINR(hovered.point.price)} · {formatFullDate(hovered.point.timestamp)}
-						</span>
-					) : (
-						<span>
-							{validPoints.length} snapshots · {storeLabel || "Store"}
-						</span>
-					)}
+			<div className="mb-1.5 flex min-h-6 flex-wrap items-center justify-between gap-2">
+				<span className="text-xs font-semibold ink-primary">
+					{storeLabel || "Price History"}
 				</span>
-				<div className="flex items-center gap-3">
-					<span className="text-ink-muted">Hover or tap a point for details</span>
-					{timeframeControls}
-				</div>
+				{timeframeControls}
 			</div>
 
-			<svg
-				viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
-				className="block w-full overflow-visible"
-				role="img"
-				aria-label={`Price history chart for ${storeLabel || "product"}`}
-				onMouseLeave={() => setActiveIndex(null)}
-			>
-				<defs>
-					<linearGradient id="daamPriceArea" x1="0" y1="0" x2="0" y2="1">
-						<stop offset="0%" stopColor="currentColor" stopOpacity="0.14" />
-						<stop offset="100%" stopColor="currentColor" stopOpacity="0.01" />
-					</linearGradient>
-				</defs>
+			<div className="relative w-full" onMouseLeave={() => setActiveIndex(null)}>
+				{hovered && (
+					<div
+						role="tooltip"
+						style={{
+							left: `clamp(72px, ${hoveredXPct.toFixed(2)}%, calc(100% - 72px))`,
+							top: flipTooltipBelow
+								? `calc(${hoveredYPct.toFixed(2)}% + 10px)`
+								: `calc(${hoveredYPct.toFixed(2)}% - 10px)`,
+							transform: flipTooltipBelow
+								? "translate(-50%, 0)"
+								: "translate(-50%, -100%)",
+							background: "var(--popover-surface)",
+						}}
+						className="pointer-events-none absolute z-10 whitespace-nowrap rounded-full border border-hairline px-2.5 py-1 text-[11px] font-semibold ink-primary shadow-md backdrop-blur-md"
+					>
+						{formatINR(hovered.point.price)} · {formatFullDate(hovered.point.timestamp)}
+					</div>
+				)}
 
-				{geometry.yTicks.map((tick, i) => (
-					<g key={i}>
-						<line
-							x1={PAD_LEFT}
-							x2={WIDTH - PAD_RIGHT}
-							y1={tick.y}
-							y2={tick.y}
-							stroke="var(--border-hairline)"
-							strokeDasharray="3 3"
-						/>
+				<svg
+					viewBox={`0 0 ${WIDTH} ${HEIGHT}`}
+					className="block w-full h-[135px] overflow-visible"
+					role="img"
+					aria-label={`Price history chart for ${storeLabel || "product"}`}
+				>
+					<defs>
+						<linearGradient id="daamPriceArea" x1="0" y1="0" x2="0" y2="1">
+							<stop offset="0%" stopColor="currentColor" stopOpacity="0.14" />
+							<stop offset="100%" stopColor="currentColor" stopOpacity="0.01" />
+						</linearGradient>
+					</defs>
+
+					{geometry.yTicks.map((tick, i) => (
+						<g key={i}>
+							<line
+								x1={PAD_LEFT}
+								x2={WIDTH - PAD_RIGHT}
+								y1={tick.y}
+								y2={tick.y}
+								stroke="var(--border-hairline)"
+								strokeDasharray="3 3"
+							/>
+							<text
+								x={PAD_LEFT - 8}
+								y={tick.y + 4}
+								textAnchor="end"
+								className="fill-ink-muted text-[11px]"
+							>
+								{formatINR(tick.value)}
+							</text>
+						</g>
+					))}
+
+					<path d={geometry.areaPath} fill="url(#daamPriceArea)" className="text-ink" />
+					<path
+						d={geometry.linePath}
+						fill="none"
+						stroke="var(--color-ink)"
+						strokeWidth="2.25"
+						strokeLinecap="round"
+						strokeLinejoin="round"
+					/>
+
+					{geometry.coords.map((c, idx) => {
+						const isActive = idx === activeIndex;
+						return (
+							<circle
+								key={`${c.point.index}-${idx}`}
+								cx={c.x}
+								cy={c.y}
+								r={isActive ? 5 : 3.25}
+								fill={isActive ? "var(--color-ink)" : "var(--color-surface)"}
+								stroke="var(--color-ink)"
+								strokeWidth="2"
+								tabIndex={0}
+								role="button"
+								aria-label={`${formatINR(c.point.price)} on ${formatFullDate(c.point.timestamp)}`}
+								onMouseEnter={() => setActiveIndex(idx)}
+								onFocus={() => setActiveIndex(idx)}
+								onClick={() => setActiveIndex(idx)}
+								className="cursor-pointer outline-none"
+							/>
+						);
+					})}
+
+					{firstDate && (
 						<text
-							x={PAD_LEFT - 8}
-							y={tick.y + 4}
+							x={PAD_LEFT}
+							y={HEIGHT - 4}
+							textAnchor="start"
+							className="fill-ink-muted text-[11px]"
+						>
+							{firstDate}
+						</text>
+					)}
+					{lastDate && (
+						<text
+							x={WIDTH - PAD_RIGHT}
+							y={HEIGHT - 4}
 							textAnchor="end"
 							className="fill-ink-muted text-[11px]"
 						>
-							{formatINR(tick.value)}
+							{lastDate}
 						</text>
-					</g>
-				))}
-
-				<path d={geometry.areaPath} fill="url(#daamPriceArea)" className="text-ink" />
-				<path
-					d={geometry.linePath}
-					fill="none"
-					stroke="var(--color-ink)"
-					strokeWidth="2.25"
-					strokeLinecap="round"
-					strokeLinejoin="round"
-				/>
-
-				{geometry.coords.map((c, idx) => {
-					const isActive = idx === activeIndex;
-					return (
-						<circle
-							key={`${c.point.index}-${idx}`}
-							cx={c.x}
-							cy={c.y}
-							r={isActive ? 5 : 3.25}
-							fill={isActive ? "var(--color-ink)" : "var(--color-surface)"}
-							stroke="var(--color-ink)"
-							strokeWidth="2"
-							tabIndex={0}
-							role="button"
-							aria-label={`${formatINR(c.point.price)} on ${formatFullDate(c.point.timestamp)}`}
-							onMouseEnter={() => setActiveIndex(idx)}
-							onFocus={() => setActiveIndex(idx)}
-							onClick={() => setActiveIndex(idx)}
-							className="cursor-pointer outline-none"
-						/>
-					);
-				})}
-
-				{firstDate && (
-					<text
-						x={PAD_LEFT}
-						y={HEIGHT - 6}
-						textAnchor="start"
-						className="fill-ink-muted text-[11px]"
-					>
-						{firstDate}
-					</text>
-				)}
-				{lastDate && (
-					<text
-						x={WIDTH - PAD_RIGHT}
-						y={HEIGHT - 6}
-						textAnchor="end"
-						className="fill-ink-muted text-[11px]"
-					>
-						{lastDate}
-					</text>
-				)}
-			</svg>
+					)}
+				</svg>
+			</div>
 		</div>
 	);
 }

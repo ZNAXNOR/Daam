@@ -10,39 +10,40 @@ import {
 	type StorePlatform,
 	type TimeframeKey,
 } from "@daam/contracts";
-import { ExternalLink, ShoppingBag } from "lucide-react";
+import { ArrowRight, ExternalLink, X } from "lucide-react";
 import { fetchProductVerdicts } from "@/lib/api";
 import { authClient } from "@/src/lib/auth/client";
 import {
 	CART_UPDATED_EVENT,
 	dispatchCartUpdated,
+	MAX_CART_QUANTITY,
 	type CartItemDto,
 } from "@/src/lib/cart";
 import {
-	formatMarketplaceName,
 	productDetailToViewProps,
 	verdictToBadgeProps,
 } from "@/lib/adapters/catalogAdapter";
-import { formatINR } from "@/lib/format";
-import { BackButton } from "@/components/BackButton";
+import { cleanDisplayTitle, formatINR } from "@/lib/format";
 import { PriceHistoryChart } from "@/components/PriceHistoryChart";
+import { QuantityStepper } from "@/components/QuantityStepper";
 import { ShareMenu } from "@/components/ShareMenu";
-import { Badge } from "@/src/components/ui/badge";
-import { Button } from "@/src/components/ui/button";
-import { Card, CardContent, CardHeader, CardTitle } from "@/src/components/ui/card";
-import { Separator } from "@/src/components/ui/separator";
 
 const TIMEFRAMES: readonly TimeframeKey[] = ["1M", "3M", "6M", "1Y"];
 
 const DISPLAY_TO_PLATFORM: Record<string, StorePlatform> = {
 	amazon: "amazon_in",
+	"amazon now": "amazon_now",
 	"amazon us": "amazon_com",
 	flipkart: "flipkart",
+	"flipkart minutes": "flipkart_minutes",
 	blinkit: "blinkit",
 	zepto: "zepto",
 	"swiggy instamart": "instamart",
 	instamart: "instamart",
 	bigbasket: "bigbasket",
+	"bb now": "bbnow",
+	bbnow: "bbnow",
+	snapdeal: "snapdeal",
 	"tata 1mg": "tata_1mg",
 	"tata 1mg labs": "tata_1mg_labs",
 	pharmeasy: "pharmeasy",
@@ -90,7 +91,7 @@ function formatUpdatedAt(iso: string | null | undefined): string | null {
 	});
 }
 
-function ProductThumbnail({
+function ProductArtwork({
 	imageUrl,
 	fallbackLabel,
 }: {
@@ -101,81 +102,123 @@ function ProductThumbnail({
 
 	if (!imageUrl || errored) {
 		return (
-			<div className="flex aspect-square w-full items-center justify-center rounded-2xl border border-hairline bg-surface-subtle text-2xl font-semibold tracking-wide text-ink-muted">
+			<div className="flex w-[132px] h-[132px] items-center justify-center rounded-2xl bg-surface text-2xl font-semibold tracking-wide text-ink-muted">
 				{fallbackLabel.slice(0, 2).toUpperCase()}
 			</div>
 		);
 	}
 
 	return (
-		<div className="flex aspect-square w-full items-center justify-center overflow-hidden rounded-2xl border border-hairline bg-surface p-4">
-			<img
-				src={imageUrl}
-				alt=""
-				onError={() => setErrored(true)}
-				className="h-full w-full object-contain"
-			/>
-		</div>
+		<img
+			src={imageUrl}
+			alt={fallbackLabel}
+			onError={() => setErrored(true)}
+			className="w-[132px] h-[132px] object-contain"
+		/>
 	);
 }
 
-export function ProductDetailView({ detail }: { detail: ProductDetailResponse }) {
+export interface ProductDetailCardProps {
+	detail: ProductDetailResponse;
+	standalone?: boolean;
+	onClose?: () => void;
+	/** Optional externally controlled cart state (used by `ProductQuickModal` to stay synced with `/results`). */
+	cartQuantity?: number;
+	isUpdatingCart?: boolean;
+	onIncrementCart?: () => void;
+	onDecrementCart?: () => void;
+}
+
+/**
+ * 2-column `.product-modal-panel` comparison card reused by both `/product/[id]`
+ * and the card-origin `ProductQuickModal` on `/results`.
+ */
+export function ProductDetailCard({
+	detail,
+	standalone = false,
+	onClose,
+	cartQuantity: externalQty,
+	isUpdatingCart: externalBusy,
+	onIncrementCart: externalIncrement,
+	onDecrementCart: externalDecrement,
+}: ProductDetailCardProps) {
 	const router = useRouter();
 	const { data: session } = authClient.useSession();
 	const isSignedIn = Boolean(session?.user);
-	const [savedInCart, setSavedInCart] = useState(false);
-	const [savingCart, setSavingCart] = useState(false);
+	const isCartControlled =
+		typeof externalIncrement === "function" && typeof externalDecrement === "function";
+
+	const [internalQty, setInternalQty] = useState(0);
+	const [internalBusy, setInternalBusy] = useState(false);
+
 	const adapted = useMemo(() => productDetailToViewProps(detail), [detail]);
-	const { product, comparisons, historyByTimeframe, stats } = adapted;
+	const { product, comparisons, historyByTimeframe } = adapted;
+	const displayTitle = cleanDisplayTitle(product.title);
 
 	useEffect(() => {
+		if (isCartControlled) return;
 		if (!isSignedIn) {
-			setSavedInCart(false);
+			setInternalQty(0);
 			return;
 		}
-		const checkSaved = async () => {
+		const loadCartQty = async () => {
 			try {
 				const res = await fetch("/api/v1/user/cart", { cache: "no-store" });
 				if (!res.ok) return;
 				const data = (await res.json()) as { items?: CartItemDto[] };
-				const found = Array.isArray(data.items)
-					? data.items.some((item) => item.productId === product.id)
-					: false;
-				setSavedInCart(found);
+				const match = Array.isArray(data.items)
+					? data.items.find((item) => item.productId === product.id)
+					: undefined;
+				setInternalQty(match?.quantity ?? 0);
 			} catch {
 				// Non-fatal.
 			}
 		};
-		void checkSaved();
-		const onUpdated = () => void checkSaved();
+		void loadCartQty();
+		const onUpdated = () => void loadCartQty();
 		window.addEventListener(CART_UPDATED_EVENT, onUpdated);
 		return () => {
 			window.removeEventListener(CART_UPDATED_EVENT, onUpdated);
 		};
-	}, [isSignedIn, product.id]);
+	}, [isCartControlled, isSignedIn, product.id]);
 
-	const handleToggleCart = async () => {
+	const handleInternalDelta = async (delta: 1 | -1) => {
 		if (!isSignedIn) {
 			const target = `/product/${encodeURIComponent(product.asin_or_sku || String(product.id))}`;
 			router.push(`/auth/sign-in?callbackUrl=${encodeURIComponent(target)}`);
 			return;
 		}
-		setSavingCart(true);
+		const nextQty = Math.max(0, Math.min(MAX_CART_QUANTITY, internalQty + delta));
+		if (nextQty === internalQty) return;
+
+		setInternalBusy(true);
 		try {
-			const res = savedInCart
-				? await fetch(`/api/v1/user/cart/${product.id}`, { method: "DELETE" })
-				: await fetch("/api/v1/user/cart", {
-						method: "POST",
-						headers: { "content-type": "application/json" },
-						body: JSON.stringify({ productId: product.id, quantity: 1 }),
-					});
+			const res =
+				internalQty === 0 && nextQty > 0
+					? await fetch("/api/v1/user/cart", {
+							method: "POST",
+							headers: { "content-type": "application/json" },
+							body: JSON.stringify({ productId: product.id, quantity: 1 }),
+						})
+					: nextQty === 0
+						? await fetch(`/api/v1/user/cart/${product.id}`, { method: "DELETE" })
+						: await fetch(`/api/v1/user/cart/${product.id}`, {
+								method: "PATCH",
+								headers: { "content-type": "application/json" },
+								body: JSON.stringify({ quantity: nextQty }),
+							});
 			if (!res.ok) return;
-			setSavedInCart(!savedInCart);
+			setInternalQty(nextQty);
 			dispatchCartUpdated();
 		} finally {
-			setSavingCart(false);
+			setInternalBusy(false);
 		}
 	};
+
+	const qty = isCartControlled ? (externalQty ?? 0) : internalQty;
+	const isBusy = isCartControlled ? Boolean(externalBusy) : internalBusy;
+	const onIncrement = isCartControlled ? externalIncrement : () => void handleInternalDelta(1);
+	const onDecrement = isCartControlled ? externalDecrement : () => void handleInternalDelta(-1);
 
 	const [timeframe, setTimeframe] = useState<TimeframeKey>("3M");
 	const [selectedMarketplace, setSelectedMarketplace] = useState<string>(
@@ -185,6 +228,7 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 
 	useEffect(() => {
 		setSelectedMarketplace(product.marketplaceLabel);
+		setTimeframe("3M");
 		setVerdict(null);
 	}, [product.id, product.marketplaceLabel]);
 
@@ -212,59 +256,10 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 		};
 	}, [product.asin_or_sku, product.marketplace]);
 
-	const timeframeSeries = historyByTimeframe[timeframe] ?? {};
-	const marketplacesWithHistory = useMemo(
-		() =>
-			Object.entries(timeframeSeries)
-				.filter(([, pts]) => Array.isArray(pts) && pts.length > 0)
-				.map(([market]) => market),
-		[timeframeSeries],
-	);
-
-	const activeMarketplace = marketplacesWithHistory.includes(selectedMarketplace)
-		? selectedMarketplace
-		: marketplacesWithHistory.includes(product.marketplaceLabel)
-			? product.marketplaceLabel
-			: marketplacesWithHistory[0] ?? product.marketplaceLabel;
-
-	const activePoints = timeframeSeries[activeMarketplace] ?? [];
-
-	const handleBackToResults = () => {
-		if (typeof window !== "undefined" && window.history.length > 1) {
-			try {
-				const ref = document.referrer;
-				if (ref && new URL(ref).origin === window.location.origin) {
-					router.back();
-					return;
-				}
-			} catch {
-				// Fall through to /results.
-			}
-		}
-		router.push("/results");
-	};
-
-	const validPrice = hasValidPrice(product.current_price);
-	const showMrp =
-		validPrice &&
-		typeof product.mrp === "number" &&
-		Number.isFinite(product.mrp) &&
-		product.mrp > product.current_price;
-	const discountPct = showMrp
-		? Math.round(((product.mrp! - product.current_price) / product.mrp!) * 100)
-		: 0;
-	const showDiscount = discountPct >= 1 && discountPct <= 99;
-	const externalUrl = getSafeExternalUrl(product.product_url);
-	const formattedDate = formatUpdatedAt(product.updated_at);
-	const lowestMarketplaceLabel = stats.lowestMarketplace
-		? formatMarketplaceName(stats.lowestMarketplace)
-		: "—";
-	const verdictBadge = verdict ? verdictToBadgeProps(verdict) : null;
-	const sharePath = `/product/${encodeURIComponent(product.asin_or_sku || String(product.id))}`;
-
 	const sortedComparisons = useMemo(
 		() =>
 			[...comparisons].sort((a, b) => {
+				if (a.in_stock !== b.in_stock) return a.in_stock ? -1 : 1;
 				const aValid = hasValidPrice(a.current_price);
 				const bValid = hasValidPrice(b.current_price);
 				if (!aValid && !bValid) return 0;
@@ -275,305 +270,271 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 		[comparisons],
 	);
 
+	const timeframeSeries = historyByTimeframe[timeframe] ?? {};
+	const activePoints = timeframeSeries[selectedMarketplace] ?? [];
+
+	const inStockPrices = sortedComparisons
+		.filter((c) => c.in_stock && hasValidPrice(c.current_price))
+		.map((c) => c.current_price);
+	const allPrices = inStockPrices.length
+		? inStockPrices
+		: sortedComparisons
+				.filter((c) => hasValidPrice(c.current_price))
+				.map((c) => c.current_price);
+	const lowestPrice = allPrices.length ? formatINR(Math.min(...allPrices)) : "—";
+	const highestPrice = allPrices.length ? formatINR(Math.max(...allPrices)) : "—";
+	const inStockCount = sortedComparisons.filter((c) => c.in_stock).length;
+	const storeCountLabel = inStockCount || sortedComparisons.length;
+	const lastUpdated = formatUpdatedAt(product.updated_at);
+	const verdictBadge = verdict ? verdictToBadgeProps(verdict) : null;
+	const sharePath = `/product/${encodeURIComponent(product.asin_or_sku || String(product.id))}`;
+	const subtitleParts = [product.brand, product.category, !product.in_stock ? "Out of stock" : null]
+		.filter(Boolean)
+		.join(" · ");
+
 	return (
-		<main className="mx-auto flex w-full max-w-6xl flex-1 flex-col gap-6 px-6 py-8 sm:px-10 sm:py-10">
-			{/* Top Navigation Breadcrumb & Share */}
-			<div className="flex flex-wrap items-center justify-between gap-3">
-				<div className="flex items-center gap-3">
-					<BackButton onClick={handleBackToResults} label="Back to Results" />
-					<Link
-						href="/search"
-						className="text-sm font-medium text-ink-secondary underline-offset-4 hover:text-ink hover:underline"
-					>
-						Search
-					</Link>
-				</div>
+		<div
+			className={`liquid-glass-strong product-modal-panel relative rounded-[28px] p-5 sm:p-6 ${
+				standalone ? "product-standalone-panel w-full" : "origin-modal-panel"
+			}`}
+		>
+			{onClose && (
+				<button
+					type="button"
+					onClick={onClose}
+					className="btn-light-pill absolute top-4 right-4 w-9 h-9 !p-0 text-[14px] z-10"
+					aria-label="Close product details"
+				>
+					<X className="size-4" aria-hidden="true" />
+				</button>
+			)}
 
-				<div className="flex items-center gap-3">
-					<span className="font-mono text-xs text-ink-muted">{product.asin_or_sku}</span>
-					<ShareMenu
-						shareUrl={sharePath}
-						title={`${product.title} — Daam`}
-						text={`Track ${product.title} on ${product.marketplaceLabel} via Daam`}
-						buttonId="product-share-button"
-						menuPosition="below"
-					/>
-				</div>
-			</div>
-
-			{/* Product Overview */}
-			<Card>
-				<CardContent className="grid grid-cols-1 gap-6 p-6 md:grid-cols-[220px_minmax(0,1fr)] md:gap-8">
-					<ProductThumbnail
-						key={product.image_url ?? product.id}
-						imageUrl={product.image_url}
-						fallbackLabel={product.brand ?? product.marketplaceLabel}
-					/>
-
-					<div className="flex min-w-0 flex-col justify-between gap-4">
-						<div>
-							<div className="flex flex-wrap items-center gap-2">
-								<Badge variant="secondary">{product.marketplaceLabel}</Badge>
-								<Badge variant="outline">{product.category}</Badge>
-								{verdictBadge && (
-									<span
-										className={`inline-flex items-center rounded-full border px-2.5 py-0.5 text-xs font-medium ${verdictBadge.badgeClass}`}
-									>
-										{verdictBadge.label}
-									</span>
-								)}
-								{!product.in_stock && (
-									<Badge variant="outline" className="text-negative">
-										Out of stock
-									</Badge>
-								)}
+			{/* 2-Column Outer Split: Left Main Area (1fr) + Full-Height Compare Stores Column (310px) */}
+			<div className="grid grid-cols-1 lg:grid-cols-[minmax(0,1fr)_310px] gap-6 items-stretch">
+				{/* Left Main Area */}
+				<div className="flex flex-col gap-5 min-w-0">
+					{/* Top Sub-Row: Compact Image + Verdict (160px) and Product Details (1fr) */}
+					<div className="grid grid-cols-1 sm:grid-cols-[160px_minmax(0,1fr)] gap-5 items-start">
+						<div className="flex flex-col items-center gap-2">
+							<div className="w-full max-w-[160px] h-[160px] rounded-[20px] subtle-glass flex items-center justify-center overflow-hidden p-3">
+								<ProductArtwork
+									key={product.image_url ?? product.id}
+									imageUrl={product.image_url}
+									fallbackLabel={displayTitle}
+								/>
 							</div>
 
-							<h1 className="mt-3 font-display text-2xl font-semibold leading-tight tracking-[-0.02em] text-ink sm:text-3xl">
-								{product.title}
-							</h1>
-
-							{product.brand && (
-								<p className="mt-1.5 text-sm text-ink-secondary">
-									Brand: <span className="font-medium text-ink">{product.brand}</span>
-								</p>
+							{verdictBadge && (
+								<span
+									className={`inline-flex max-w-full items-center justify-center rounded-full border px-3 py-1 text-center text-[11px] font-semibold ${verdictBadge.badgeClass}`}
+								>
+									{verdictBadge.label}
+								</span>
 							)}
 						</div>
 
-						<Separator />
+						<div className="min-w-0 flex flex-col">
+							<h2
+								id="modal-product-title"
+								className={`font-sans text-[20px] sm:text-[22px] font-bold ink-primary leading-snug line-clamp-2 ${
+									onClose ? "pr-8 lg:pr-0" : ""
+								}`}
+							>
+								{displayTitle}
+							</h2>
+							{subtitleParts && (
+								<p
+									id="modal-product-subtitle"
+									className="text-[13px] ink-secondary font-normal mt-1"
+								>
+									{subtitleParts}
+								</p>
+							)}
 
-						<div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
-							<div>
-								{validPrice ? (
-									<div className="flex flex-wrap items-baseline gap-2.5">
-										<span className="text-3xl font-bold tracking-tight text-ink">
-											{formatINR(product.current_price)}
-										</span>
-										{showMrp && (
-											<span className="text-base text-ink-muted line-through">
-												{formatINR(product.mrp!)}
-											</span>
-										)}
-										{showDiscount && (
-											<Badge variant="secondary">{discountPct}% off</Badge>
-										)}
+							<div className="flex flex-wrap items-center gap-2 mt-3">
+								<span className="inline-flex items-center subtle-glass rounded-full px-3.5 py-1 text-[12px] font-medium ink-primary">
+									Available across {storeCountLabel}{" "}
+									{storeCountLabel === 1 ? "store" : "stores"}
+								</span>
+							</div>
+
+							<div className="grid grid-cols-2 items-center mt-4 pt-3.5 border-t hairline-border">
+								<div>
+									<div className="text-[12px] ink-secondary font-normal">Lowest price</div>
+									<div
+										id="modal-lowest-price"
+										className="text-[25px] font-bold ink-primary leading-tight tracking-[-0.03em] mt-0.5"
+									>
+										{lowestPrice}
 									</div>
-								) : (
-									<span className="text-sm text-ink-muted">Price unavailable</span>
-								)}
-
-								<div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-ink-secondary">
-									{product.delivery_eta && <span>ETA: {product.delivery_eta}</span>}
-									{formattedDate && <span>Last seen {formattedDate}</span>}
+								</div>
+								<div className="pl-5 border-l hairline-border">
+									<div className="text-[12px] ink-secondary font-normal">Highest price</div>
+									<div
+										id="modal-highest-price"
+										className="text-[19px] font-semibold ink-secondary leading-tight mt-1"
+									>
+										{highestPrice}
+									</div>
 								</div>
 							</div>
-
-							<div className="flex flex-wrap items-center gap-2.5">
-								<Button
-									type="button"
-									variant="outline"
-									onClick={() => void handleToggleCart()}
-									disabled={savingCart}
-									aria-pressed={savedInCart}
-									aria-label={savedInCart ? "In Cart" : "Add to Cart"}
-									title={savedInCart ? "In Cart" : "Add to Cart"}
-									className={
-										savedInCart
-											? "bg-surface-subtle border-hairline-strong text-ink font-semibold"
-											: ""
-									}
-								>
-									<ShoppingBag
-										className="size-4"
-										strokeWidth={savedInCart ? 2.25 : 2}
-										aria-hidden="true"
-									/>
-									<span>{savedInCart ? "In Cart" : "Add to Cart"}</span>
-								</Button>
-								{savedInCart && (
-									<Button asChild variant="ghost" size="sm">
-										<Link href="/cart">View Cart →</Link>
-									</Button>
-								)}
-								{externalUrl && (
-									<Button asChild>
-										<a href={externalUrl} target="_blank" rel="noopener noreferrer">
-											<span>View on {product.marketplaceLabel}</span>
-											<ExternalLink />
-										</a>
-									</Button>
-								)}
-							</div>
 						</div>
 					</div>
-				</CardContent>
-			</Card>
 
-			{/* Price Stats */}
-			<section aria-label="Price summary" className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-				<Card>
-					<CardContent className="p-4">
-						<p className="text-xs font-medium text-ink-muted">Current</p>
-						<p className="mt-1 text-lg font-bold text-ink">
-							{validPrice ? formatINR(product.current_price) : "—"}
-						</p>
-						<p className="mt-0.5 text-xs text-ink-secondary">{product.marketplaceLabel}</p>
-					</CardContent>
-				</Card>
-
-				<Card>
-					<CardContent className="p-4">
-						<p className="text-xs font-medium text-ink-muted">Lowest</p>
-						<p className="mt-1 text-lg font-bold text-ink">
-							{hasValidPrice(stats.lowestPrice) ? formatINR(stats.lowestPrice) : "—"}
-						</p>
-						<p className="mt-0.5 text-xs text-ink-secondary">{lowestMarketplaceLabel}</p>
-					</CardContent>
-				</Card>
-
-				<Card>
-					<CardContent className="p-4">
-						<p className="text-xs font-medium text-ink-muted">Average</p>
-						<p className="mt-1 text-lg font-bold text-ink">
-							{hasValidPrice(stats.averagePrice) ? formatINR(stats.averagePrice) : "—"}
-						</p>
-						<p className="mt-0.5 text-xs text-ink-secondary">
-							Across {stats.storeCount} {stats.storeCount === 1 ? "store" : "stores"}
-						</p>
-					</CardContent>
-				</Card>
-
-				<Card>
-					<CardContent className="p-4">
-						<p className="text-xs font-medium text-ink-muted">Highest</p>
-						<p className="mt-1 text-lg font-bold text-ink">
-							{hasValidPrice(stats.highestPrice) ? formatINR(stats.highestPrice) : "—"}
-						</p>
-						<p className="mt-0.5 text-xs text-ink-secondary">
-							{stats.snapshotCount} {stats.snapshotCount === 1 ? "snapshot" : "snapshots"}
-						</p>
-					</CardContent>
-				</Card>
-			</section>
-
-			{/* Price History Chart */}
-			<Card>
-				<CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-					<CardTitle className="text-base">Price History</CardTitle>
-
-					<div className="flex flex-wrap items-center gap-1.5">
-						{TIMEFRAMES.map((tf) => {
-							const isActive = tf === timeframe;
-							return (
-								<Button
-									key={tf}
-									type="button"
-									size="sm"
-									variant={isActive ? "default" : "outline"}
-									aria-pressed={isActive}
-									onClick={() => setTimeframe(tf)}
-								>
-									{tf}
-								</Button>
-							);
-						})}
+					{/* Bottom Sub-Row: Price History Chart spanning ONLY the Left Main Area */}
+					<div className="min-w-0 border-t hairline-border pt-4">
+						<PriceHistoryChart
+							points={activePoints}
+							storeLabel={selectedMarketplace}
+							timeframe={timeframe}
+							onTimeframeChange={setTimeframe}
+							timeframes={TIMEFRAMES}
+						/>
 					</div>
-				</CardHeader>
+				</div>
 
-				<CardContent className="flex flex-col gap-4">
-					{marketplacesWithHistory.length > 1 && (
-						<div className="flex flex-wrap items-center gap-1.5">
-							{marketplacesWithHistory.map((market) => {
-								const isSelected = market === activeMarketplace;
-								return (
-									<Button
-										key={market}
-										type="button"
-										size="sm"
-										variant={isSelected ? "default" : "ghost"}
-										onClick={() => setSelectedMarketplace(market)}
-									>
-										{market}
-									</Button>
-								);
-							})}
-						</div>
-					)}
-
-					<PriceHistoryChart
-						points={activePoints}
-						storeLabel={activeMarketplace}
-						timeframe={timeframe}
+				{/* Right Column: Full-Height Compare Stores + Pinned Action Bar */}
+				<div className="relative flex flex-col justify-between gap-4 lg:pl-6 min-w-0">
+					<span
+						aria-hidden="true"
+						className="pointer-events-none hidden lg:block absolute left-0 top-2 bottom-2 w-px bg-gradient-to-b from-transparent via-[var(--border-hairline)] to-transparent"
 					/>
-				</CardContent>
-			</Card>
+					<div className="flex flex-col flex-1 min-h-0">
+						<div
+							className={`flex items-center justify-between gap-2 mb-2.5 ${
+								onClose ? "pr-9" : ""
+							}`}
+						>
+							<h3 className="text-[14px] font-semibold ink-primary">Compare Stores</h3>
+							{lastUpdated && (
+								<span className="text-[11px] ink-muted shrink-0">{lastUpdated}</span>
+							)}
+						</div>
 
-			{/* Cross-Store Comparisons */}
-			<Card>
-				<CardHeader>
-					<CardTitle className="text-base">Store Listings</CardTitle>
-				</CardHeader>
-				<CardContent>
-					{sortedComparisons.length <= 1 ? (
-						<p className="text-sm text-ink-secondary">
-							Currently tracked on{" "}
-							<span className="font-medium text-ink">{product.marketplaceLabel}</span>.
-							Additional store listings will appear here as they are observed.
-						</p>
-					) : (
-						<ul className="divide-y divide-hairline">
-							{sortedComparisons.map((item) => {
-								const itemUrl = getSafeExternalUrl(item.product_url);
-								const itemValid = hasValidPrice(item.current_price);
-								const isLowest =
-									itemValid &&
-									hasValidPrice(stats.lowestPrice) &&
-									item.current_price === stats.lowestPrice;
-
-								return (
-									<li
-										key={item.id}
-										className="flex flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0"
-									>
-										<div className="flex min-w-0 items-center gap-2.5">
-											<Badge variant={isLowest ? "default" : "secondary"}>
-												{item.marketplaceLabel}
-											</Badge>
-											{isLowest && (
-												<span className="text-xs font-medium text-positive">
-													Lowest price
+						<div
+							id="modal-stores-list"
+							className="flex-1 max-h-[320px] overflow-y-auto pr-0.5 space-y-2"
+						>
+							{sortedComparisons.length > 0 ? (
+								sortedComparisons.map((item) => {
+									const isSelected = selectedMarketplace === item.marketplaceLabel;
+									const outOfStock = !item.in_stock;
+									const itemValid = hasValidPrice(item.current_price);
+									const itemUrl = getSafeExternalUrl(item.product_url);
+									return (
+										<div
+											key={item.id}
+											onClick={() => setSelectedMarketplace(item.marketplaceLabel)}
+											className={`cursor-pointer rounded-[18px] ${
+												isSelected ? "active-glass-box" : "subtle-glass"
+											} px-3.5 py-2 flex items-center justify-between gap-2 transition ${
+												outOfStock ? "opacity-65" : ""
+											}`}
+										>
+											<div className="min-w-0">
+												<div className="text-[13px] font-semibold ink-primary truncate">
+													{item.marketplaceLabel}
+												</div>
+												<div className="text-[11px] ink-muted truncate">
+													{outOfStock
+														? "Out of stock"
+														: item.delivery_eta || "Available"}
+												</div>
+											</div>
+											<div className="flex items-center gap-2 shrink-0">
+												<span
+													className={`text-[13.5px] font-bold ${
+														outOfStock ? "ink-muted line-through" : "ink-primary"
+													}`}
+												>
+													{itemValid ? formatINR(item.current_price) : "—"}
 												</span>
-											)}
-											{!item.in_stock && (
-												<span className="text-xs text-negative">Out of stock</span>
-											)}
-											{item.delivery_eta && (
-												<span className="text-xs text-ink-muted">
-													· {item.delivery_eta}
-												</span>
-											)}
-										</div>
-
-										<div className="flex items-center gap-3">
-											<span className="text-sm font-semibold text-ink">
-												{itemValid ? formatINR(item.current_price) : "—"}
-											</span>
-											{itemUrl && (
-												<Button asChild variant="outline" size="sm">
-													<a href={itemUrl} target="_blank" rel="noopener noreferrer">
+												{itemUrl && (
+													<a
+														href={itemUrl}
+														target="_blank"
+														rel="noopener noreferrer"
+														onClick={(e) => e.stopPropagation()}
+														className={`btn-light-pill h-[26px] px-2.5 text-[11px] font-medium no-underline inline-flex items-center gap-1 ${
+															outOfStock ? "opacity-50 pointer-events-none" : ""
+														}`}
+														title={
+															outOfStock
+																? "Out of stock"
+																: `Open on ${item.marketplaceLabel}`
+														}
+													>
 														<span>Visit</span>
-														<ExternalLink />
+														<ExternalLink className="size-3" aria-hidden="true" />
 													</a>
-												</Button>
-											)}
+												)}
+											</div>
 										</div>
-									</li>
-								);
-							})}
-						</ul>
-					)}
-				</CardContent>
-			</Card>
+									);
+								})
+							) : (
+								<div className="subtle-glass rounded-[16px] p-3.5 text-[12px] leading-relaxed ink-secondary">
+									No store listings recorded yet.
+								</div>
+							)}
+						</div>
+					</div>
+
+					<div className="flex items-center gap-2 pt-1 shrink-0">
+						<ShareMenu
+							shareUrl={sharePath}
+							title={`${displayTitle} — Daam`}
+							text={`Track ${displayTitle} on ${product.marketplaceLabel} via Daam`}
+							buttonId={standalone ? "product-share-button" : "modal-share-button"}
+							menuPosition="above"
+						/>
+
+						<div id="modal-cart-action-area" className="flex-1 flex items-center gap-2 min-w-0">
+							<QuantityStepper
+								quantity={qty}
+								size="lg"
+								addButtonVariant="dark"
+								disabled={isBusy}
+								onIncrement={onIncrement}
+								onDecrement={onDecrement}
+							/>
+							{qty > 0 && (
+								<Link
+									href="/cart"
+									onClick={onClose}
+									className="btn-light-pill h-[44px] px-3.5 text-[12px] font-semibold shrink-0 no-underline"
+								>
+									Cart →
+								</Link>
+							)}
+						</div>
+					</div>
+				</div>
+			</div>
+		</div>
+	);
+}
+
+/**
+ * Full standalone `/product/[id]` route view wrapping `ProductDetailCard` with an `Open Daam` pill CTA.
+ */
+export function ProductDetailView({ detail }: { detail: ProductDetailResponse }) {
+	return (
+		<main
+			id="view-product"
+			className="mx-auto flex w-full max-w-[1080px] flex-1 flex-col gap-3 px-5 pt-2 pb-4 sm:px-8"
+		>
+			<div className="flex items-center justify-end">
+				<Link
+					href="/search"
+					className="btn-dark-pill h-[36px] px-4 text-[12.5px] font-medium no-underline inline-flex items-center gap-1.5"
+				>
+					<span>Open Daam</span>
+					<ArrowRight className="size-3.5" aria-hidden="true" />
+				</Link>
+			</div>
+
+			<ProductDetailCard detail={detail} standalone />
 		</main>
 	);
 }

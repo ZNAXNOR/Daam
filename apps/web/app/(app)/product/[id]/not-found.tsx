@@ -11,7 +11,7 @@ export default function ProductNotFound() {
 						Product not found
 					</h1>
 					<p className="text-sm text-ink-secondary">
-						This product is not currently in our tracked Neon catalog.
+						This product is not currently in our tracked catalog.
 					</p>
 					<div className="mt-3 flex flex-wrap items-center justify-center gap-2.5">
 						<Button asChild variant="outline">

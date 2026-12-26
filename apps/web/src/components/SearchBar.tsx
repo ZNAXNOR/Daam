@@ -2,7 +2,7 @@
 
 import React, { useEffect, useRef, useState } from "react";
 import type { Product, ShoppingCategory } from "@/lib/api";
-import { formatINR } from "@/lib/format";
+import { cleanDisplayTitle, formatINR } from "@/lib/format";
 import { triggerEmptyShake } from "@/lib/ui";
 import { CategoryDropdown, CategoryDropdownMenu } from "./CategoryDropdown";
 
@@ -247,7 +247,7 @@ export function SearchBar({
 										>
 											<span className="min-w-0">
 												<span className="block text-[13.5px] font-semibold ink-primary truncate">
-													{p.name}
+													{cleanDisplayTitle(p.name)}
 												</span>
 												<span className="block text-[11.5px] ink-secondary truncate">
 													{p.variant}

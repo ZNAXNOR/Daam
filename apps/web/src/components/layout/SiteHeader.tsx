@@ -1,8 +1,8 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState, type FormEvent } from "react";
+import { Suspense, useCallback, useEffect, useRef, useState, type FormEvent } from "react";
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
 	Check,
 	ChevronDown,
@@ -11,11 +11,13 @@ import {
 	MapPin,
 	Menu,
 	Moon,
+	Search,
 	ShoppingBag,
 	Sun,
 	User,
 	X,
 } from "lucide-react";
+import type { ShoppingCategory } from "@/lib/api";
 import {
 	SITE_PRIMARY_LINKS,
 	SITE_SECONDARY_LINKS,
@@ -31,6 +33,7 @@ import {
 } from "@/src/lib/addresses";
 import { authClient } from "@/src/lib/auth/client";
 import { BrandLockup } from "@/src/components/BrandLockup";
+import { SearchBar } from "@/src/components/SearchBar";
 import {
 	Sheet,
 	SheetContent,
@@ -41,6 +44,148 @@ import {
 } from "@/src/components/ui/sheet";
 
 type ThemeMode = "light" | "dark";
+
+const HEADER_CATEGORIES: readonly ShoppingCategory[] = [
+	"All Shopping",
+	"E-commerce",
+	"Quick Commerce",
+	"Pharma",
+	"Lab Tests",
+];
+
+function normalizeHeaderCategory(raw: string | null): ShoppingCategory {
+	if (!raw) return "All Shopping";
+	const found = HEADER_CATEGORIES.find(
+		(c) => c.toLowerCase() === raw.trim().toLowerCase(),
+	);
+	return found ?? "All Shopping";
+}
+
+function buildHeaderResultsHref(params: {
+	q?: string;
+	category?: ShoppingCategory;
+	sort?: string | null;
+}): string {
+	const qs = new URLSearchParams();
+	if (params.q?.trim()) qs.set("q", params.q.trim());
+	if (params.category && params.category !== "All Shopping") {
+		qs.set("category", params.category);
+	}
+	if (params.sort && params.sort !== "relevance") {
+		qs.set("sort", params.sort);
+	}
+	const str = qs.toString();
+	return `/results${str ? `?${str}` : ""}`;
+}
+
+function HeaderCompactSearch({ pathname }: { pathname: string }) {
+	const router = useRouter();
+	const searchParams = useSearchParams();
+	const searchZoneRef = useRef<HTMLDivElement>(null);
+
+	const urlQuery = pathname === "/results" ? (searchParams.get("q") ?? "") : "";
+	const urlCategory =
+		pathname === "/results"
+			? normalizeHeaderCategory(searchParams.get("category"))
+			: "All Shopping";
+	const urlSort = pathname === "/results" ? searchParams.get("sort") : null;
+
+	const [draftQuery, setDraftQuery] = useState(urlQuery);
+	const [activeCategory, setActiveCategory] = useState<ShoppingCategory>(urlCategory);
+	const [isCategoryOpen, setIsCategoryOpen] = useState(false);
+
+	useEffect(() => {
+		setDraftQuery(urlQuery);
+	}, [urlQuery, pathname]);
+
+	useEffect(() => {
+		if (pathname === "/results") {
+			setActiveCategory(urlCategory);
+		}
+	}, [pathname, urlCategory]);
+
+	useEffect(() => {
+		setIsCategoryOpen(false);
+	}, [pathname]);
+
+	useEffect(() => {
+		if (!isCategoryOpen) return;
+		const onPointerDown = (event: PointerEvent) => {
+			if (
+				searchZoneRef.current &&
+				!searchZoneRef.current.contains(event.target as Node)
+			) {
+				setIsCategoryOpen(false);
+			}
+		};
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key === "Escape") setIsCategoryOpen(false);
+		};
+		document.addEventListener("pointerdown", onPointerDown);
+		document.addEventListener("keydown", onKeyDown);
+		return () => {
+			document.removeEventListener("pointerdown", onPointerDown);
+			document.removeEventListener("keydown", onKeyDown);
+		};
+	}, [isCategoryOpen]);
+
+	const handleSubmit = (submittedQuery: string) => {
+		setIsCategoryOpen(false);
+		router.push(
+			buildHeaderResultsHref({
+				q: submittedQuery,
+				category: activeCategory,
+				sort: urlSort,
+			}),
+		);
+	};
+
+	const handleClear = () => {
+		setDraftQuery("");
+		setIsCategoryOpen(false);
+		if (pathname === "/results") {
+			router.push(
+				buildHeaderResultsHref({
+					category: activeCategory,
+					sort: urlSort,
+				}),
+			);
+		}
+	};
+
+	const handleSelectCategory = (category: ShoppingCategory) => {
+		setActiveCategory(category);
+		setIsCategoryOpen(false);
+		if (pathname === "/results") {
+			router.replace(
+				buildHeaderResultsHref({
+					q: urlQuery,
+					category,
+					sort: urlSort,
+				}),
+				{ scroll: false },
+			);
+		}
+	};
+
+	return (
+		<div ref={searchZoneRef} className="hidden md:flex flex-1 min-w-0 max-w-[440px]">
+			<SearchBar
+				variant="compact"
+				query={draftQuery}
+				onQueryChange={setDraftQuery}
+				onSubmit={handleSubmit}
+				onClear={handleClear}
+				categories={HEADER_CATEGORIES}
+				activeCategory={activeCategory}
+				isCategoryOpen={isCategoryOpen}
+				onToggleCategory={() => setIsCategoryOpen((prev) => !prev)}
+				onSelectCategory={handleSelectCategory}
+				placeholder="Search products, brands..."
+			/>
+		</div>
+	);
+}
 
 function isPrimaryLinkActive(href: string, pathname: string, isSignedIn: boolean): boolean {
 	if (href.startsWith("/#")) return false;
@@ -334,12 +479,32 @@ export function SiteHeader() {
 	};
 
 	const isDark = mounted && theme === "dark";
-	const navLinks = isSignedIn ? SITE_SIGNED_IN_PRIMARY_LINKS : SITE_PRIMARY_LINKS;
+	const isResults = pathname === "/results";
+	const isProductPage = pathname.startsWith("/product/");
+	const showCompactSearch =
+		isResults || pathname === "/cart" || pathname === "/profile";
+	const navLinks = isProductPage
+		? SITE_PRIMARY_LINKS
+		: isSignedIn
+			? SITE_SIGNED_IN_PRIMARY_LINKS
+			: SITE_PRIMARY_LINKS;
 	const displayName = user?.name?.trim() || user?.email?.split("@")[0] || "Account";
 	const defaultAddress = addresses.find((a) => a.isDefault) ?? null;
 
+	const [mobileSearchQuery, setMobileSearchQuery] = useState("");
+	const handleMobileSearchSubmit = (e: FormEvent<HTMLFormElement>) => {
+		e.preventDefault();
+		const q = mobileSearchQuery.trim();
+		setMobileOpen(false);
+		router.push(buildHeaderResultsHref({ q }));
+	};
+
 	return (
-		<header className="sticky top-3 sm:top-4 z-50 w-full max-w-[1380px] mx-auto px-4 sm:px-6 mb-4 sm:mb-6 pointer-events-none">
+		<header
+			className={`sticky top-3 sm:top-4 z-50 w-full max-w-[1380px] mx-auto px-4 sm:px-6 ${
+				isProductPage ? "mb-2 sm:mb-3" : "mb-4 sm:mb-6"
+			} pointer-events-none`}
+		>
 			{/* Keep overflow-visible and no backdrop-filter on parent so child popovers blur page content cleanly */}
 			<div className="pointer-events-auto floating-glass-header w-full rounded-[20px] px-5 sm:px-7 py-3 sm:py-3.5 flex items-center justify-between gap-4 sm:gap-6 overflow-visible">
 				<div
@@ -347,28 +512,38 @@ export function SiteHeader() {
 					className="floating-glass-header-bg absolute inset-0 rounded-[20px] pointer-events-none -z-10"
 				/>
 
-				<div className="flex items-center gap-4 sm:gap-5 min-w-0">
+				<div className="flex items-center gap-4 sm:gap-5 min-w-0 flex-1">
 					<BrandLockup href="/" size="sm" />
 
-					<nav aria-label="Primary" className="hidden md:flex items-center gap-2 shrink-0">
-						{navLinks.map((item) => {
-							const isActive = isPrimaryLinkActive(item.href, pathname, isSignedIn);
-							return (
-								<Link
-									key={item.href}
-									href={item.href}
-									className={`${isActive ? "btn-dark-pill" : "btn-light-pill"} h-[34px] px-3.5 text-[12.5px] no-underline`}
-								>
-									{item.label}
-								</Link>
-							);
-						})}
-					</nav>
+					{showCompactSearch ? (
+						<Suspense
+							fallback={
+								<div className="hidden md:block h-[42px] flex-1 max-w-[440px] min-w-[240px] rounded-full daam-shimmer" />
+							}
+						>
+							<HeaderCompactSearch pathname={pathname} />
+						</Suspense>
+					) : (
+						<nav aria-label="Primary" className="hidden md:flex items-center gap-2 shrink-0">
+							{navLinks.map((item) => {
+								const isActive = isPrimaryLinkActive(item.href, pathname, isSignedIn);
+								return (
+									<Link
+										key={item.href}
+										href={item.href}
+										className={`${isActive ? "btn-dark-pill" : "btn-light-pill"} h-[34px] px-3.5 text-[12.5px] no-underline`}
+									>
+										{item.label}
+									</Link>
+								);
+							})}
+						</nav>
+					)}
 				</div>
 
 				<div className="flex items-center gap-2.5 shrink-0">
-					{/* Signed-in Desktop PIN Pill */}
-					{isSignedIn && (
+					{/* Signed-in Desktop PIN Pill (hidden on /product/[id] for an ultra-clean top bar) */}
+					{isSignedIn && !isProductPage && (
 						<div ref={pinRef} className="relative hidden md:block">
 							<button
 								type="button"
@@ -542,14 +717,15 @@ export function SiteHeader() {
 						)}
 					</button>
 
-					{/* Desktop Auth Control */}
-					<div className="hidden md:flex items-center">
-						{isSessionPending ? (
-							<span
-								aria-hidden="true"
-								className="daam-shimmer inline-block h-[36px] w-[82px] rounded-full"
-							/>
-						) : user ? (
+					{/* Desktop Auth Control (on /product/[id] keep right controls minimal: Theme + Sign in / Cart) */}
+					{(!isProductPage || (!isSessionPending && !user)) && (
+						<div className="hidden md:flex items-center">
+							{isSessionPending ? (
+								<span
+									aria-hidden="true"
+									className="daam-shimmer inline-block h-[36px] w-[82px] rounded-full"
+								/>
+							) : user ? (
 							<div ref={accountRef} className="relative">
 								<button
 									type="button"
@@ -622,7 +798,8 @@ export function SiteHeader() {
 								Sign in
 							</Link>
 						)}
-					</div>
+						</div>
+					)}
 
 					<div className="flex items-center md:hidden">
 						<Sheet open={mobileOpen} onOpenChange={setMobileOpen}>
@@ -649,6 +826,30 @@ export function SiteHeader() {
 								</SheetHeader>
 
 								<nav aria-label="Mobile navigation" className="mt-4 flex flex-col gap-2">
+									{showCompactSearch && (
+										<form onSubmit={handleMobileSearchSubmit} className="mb-2 flex items-center gap-1.5">
+											<div className="relative flex-1 min-w-0">
+												<Search
+													className="pointer-events-none absolute left-3 top-1/2 size-3.5 -translate-y-1/2 ink-muted"
+													aria-hidden="true"
+												/>
+												<input
+													type="text"
+													value={mobileSearchQuery}
+													onChange={(e) => setMobileSearchQuery(e.target.value)}
+													placeholder="Search products..."
+													aria-label="Search products"
+													className="h-9 w-full rounded-full subtle-glass pl-8 pr-3 text-xs ink-primary placeholder:text-ink-muted focus:outline-none"
+												/>
+											</div>
+											<button
+												type="submit"
+												className="btn-dark-pill h-9 px-3 text-xs shrink-0"
+											>
+												Go
+											</button>
+										</form>
+									)}
 									{navLinks.map((item) => {
 										const isActive = isPrimaryLinkActive(item.href, pathname, isSignedIn);
 										return (

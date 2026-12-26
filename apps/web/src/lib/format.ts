@@ -1,5 +1,31 @@
-﻿export function formatINR(num: number): string {
+export function formatINR(num: number): string {
 	return "₹" + Number(num || 0).toLocaleString("en-IN");
+}
+
+/**
+ * Display-only sanitizer for noisy scraped retailer/pharma product titles.
+ * Never mutates persisted DB values or product IDs.
+ */
+export function cleanDisplayTitle(raw: string): string {
+	const original = String(raw ?? "").trim();
+	if (!original) return "";
+
+	let cleaned = original
+		// Remove scraped price/action metadata suffixes and anything after them.
+		.replace(/\s*(?:Discounted\s+Price:|Original\s+Price:|Discount\s+Percentage:|Add\s+to\s+cart\b).*$/i, "")
+		.replace(/\s*(?:\bMRP\b(?:\s*[:₹-]|\s+\d|\s*$)).*$/i, "")
+		// Trim ratings concatenated directly after words/parens (e.g. "Tablet4.5★", "500mg4.3(120)").
+		.replace(/([a-zA-Z\)])\d\.\d\s*(?:★|⭐|\*|out\s+of\s+5|\(\d[\d,]*\)|ratings?\b|reviews?\b).*$/i, "$1")
+		// Insert a space before jammed pack suffixes like "strip of", "bottle of", "pack of", "jar of".
+		.replace(
+			/([a-zA-Z0-9\)])((?:bottle|strip|pack|jar|box|tube|vial|sachet|bag|pouch)\s+of\b)/gi,
+			"$1 $2",
+		)
+		.replace(/\s+/g, " ")
+		.replace(/[\s|·,:;\-–—]+$/g, "")
+		.trim();
+
+	return cleaned || original;
 }
 
 export function normaliseSearchText(s: string | null | undefined): string {

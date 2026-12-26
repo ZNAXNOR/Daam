@@ -22,17 +22,19 @@ export function SiteFooter() {
 	return (
 		<footer
 			data-site-footer=""
-			className="relative z-10 mt-auto border-t border-hairline-strong bg-canvas px-6 py-3 text-ink sm:px-10"
+			className="relative z-10 mt-auto border-t hairline-border bg-transparent px-6 py-3 sm:px-10"
 		>
-			<div className="mx-auto flex max-w-7xl flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-				<p className="text-xs leading-relaxed text-ink-secondary sm:text-sm">
+			<div className="mx-auto flex max-w-[1380px] flex-col gap-2 text-[11.5px] sm:flex-row sm:items-center sm:justify-between">
+				<p className="leading-relaxed ink-muted opacity-65">
 					© 2026 Daam. Independent shopping search engine — not affiliated with listed stores.
 				</p>
 
 				<nav aria-label="Footer">
-					<ul className="flex flex-wrap items-center gap-x-6 gap-y-2 text-xs font-medium sm:text-sm">
+					<ul className="flex flex-wrap items-center gap-x-5 gap-y-1.5 font-medium">
 						{footerLinks.map((link) => {
 							const isMailto = link.href.startsWith("mailto:");
+							const linkClass =
+								"ink-muted opacity-65 transition hover:opacity-100 hover:ink-secondary underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink";
 							return (
 								<li key={link.label}>
 									{link.external ? (
@@ -40,22 +42,16 @@ export function SiteFooter() {
 											href={link.href}
 											target="_blank"
 											rel="noopener noreferrer"
-											className="underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
+											className={linkClass}
 										>
 											{link.label}
 										</a>
 									) : isMailto ? (
-										<a
-											href={link.href}
-											className="underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
-										>
+										<a href={link.href} className={linkClass}>
 											{link.label}
 										</a>
 									) : (
-										<Link
-											href={link.href}
-											className="underline-offset-4 hover:underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-ink"
-										>
+										<Link href={link.href} className={linkClass}>
 											{link.label}
 										</Link>
 									)}
