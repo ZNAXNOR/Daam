@@ -1,7 +1,7 @@
 "use client";
 
 import { useState } from "react";
-import { Heart } from "lucide-react";
+import { ShoppingBag } from "lucide-react";
 import type { Product } from "@/lib/api";
 import type { VerdictBadgeProps } from "@/lib/adapters/catalogAdapter";
 import { formatINR } from "@/lib/format";
@@ -102,13 +102,18 @@ export function ProductCard({
 								onToggleSave();
 							}}
 							disabled={isSavingCart}
-							aria-label={savedInCart ? "Saved in Cart" : "Save to Cart"}
+							aria-label={savedInCart ? "In Cart" : "Add to Cart"}
 							aria-pressed={savedInCart}
-							title={savedInCart ? "Saved in Cart" : "Save to Cart"}
-							className="absolute top-3 right-3 z-10 w-8 h-8 rounded-full liquid-glass flex items-center justify-center ink-primary hover:scale-105 transition cursor-pointer disabled:opacity-50"
+							title={savedInCart ? "In Cart" : "Add to Cart"}
+							className={`absolute top-3 right-3 z-10 w-8 h-8 rounded-full border flex items-center justify-center hover:scale-105 transition cursor-pointer disabled:opacity-50 ${
+								savedInCart
+									? "bg-primary text-on-primary border-primary shadow-pill-dark"
+									: "liquid-glass border-transparent ink-primary"
+							}`}
 						>
-							<Heart
-								className={`size-4 ${savedInCart ? "fill-[#f43f5e] text-[#f43f5e]" : ""}`}
+							<ShoppingBag
+								className="size-4"
+								strokeWidth={savedInCart ? 2.25 : 1.9}
 								aria-hidden="true"
 							/>
 						</button>

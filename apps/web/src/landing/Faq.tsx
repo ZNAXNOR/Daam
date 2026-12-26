@@ -14,7 +14,7 @@ const FAQ_ITEMS: readonly FaqItem[] = [
 		// badges come from src/harvesting/batchHarvester.ts.
 		question: "Which stores does Daam work on?",
 		answer:
-			"Amazon India today. The badge appears on product pages, with smaller badges on search results. Flipkart and Amazon's other country sites are planned.",
+			"Daam compares prices across Indian e-commerce, quick-commerce, pharmacy, and lab platforms: Amazon.in, Flipkart, Blinkit, Zepto, Swiggy Instamart, BigBasket, Tata 1mg, PharmEasy, Truemeds, Netmeds, and Orange Health.",
 	},
 	{
 		// `build` and `build:firefox` in apps/extension/package.json.
@@ -24,7 +24,7 @@ const FAQ_ITEMS: readonly FaqItem[] = [
 	{
 		question: "Is it free?",
 		answer:
-			"Yes. Daam is free and open source under the MIT licence, with no ads and no affiliate links.",
+			"Yes. Free for shoppers. Price verdicts and store comparisons are strictly objective and never pay-to-rank.",
 	},
 	{
 		// GEMINI.md, "Extraction & Vision Rules": extraction happens in the user's browser.

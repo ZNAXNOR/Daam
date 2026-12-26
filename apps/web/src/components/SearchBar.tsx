@@ -29,6 +29,7 @@ export interface SearchBarProps {
 	onFocusInput?: () => void;
 	onPointerDownContainer?: () => void;
 	containerRef?: React.RefObject<HTMLDivElement | null>;
+	isExpanded?: boolean;
 	placeholder?: string;
 }
 
@@ -55,6 +56,7 @@ export function SearchBar({
 	onFocusInput,
 	onPointerDownContainer,
 	containerRef,
+	isExpanded = false,
 	placeholder,
 }: SearchBarProps) {
 	const formRef = useRef<HTMLFormElement>(null);
@@ -115,7 +117,9 @@ export function SearchBar({
 				id="hero-search-container"
 				data-dropdown-zone="hero-search"
 				onPointerDown={onPointerDownContainer}
-				className={`relative w-full max-w-[680px] ${dropdownActive ? "dropdown-active" : ""}`}
+				className={`relative w-full transition-[max-width] duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+					isExpanded ? "max-w-[740px]" : "max-w-[660px]"
+				} ${dropdownActive ? "dropdown-active" : ""}`}
 			>
 				<form
 					ref={formRef}
@@ -195,7 +199,7 @@ export function SearchBar({
 						onClick={(e) => e.stopPropagation()}
 						className="dropdown-popover-left absolute left-0 right-0 top-[72px] liquid-glass-strong rounded-[22px] flex flex-col overflow-hidden text-left"
 					>
-						<div className="max-h-[min(36vh,300px)] overflow-y-auto overscroll-contain p-2 space-y-0.5">
+						<div className="max-h-[min(28vh,260px)] overflow-y-auto overscroll-contain p-2 space-y-0.5">
 							{isLoading ? (
 								<div className="space-y-2 p-2">
 									<div className="text-[12px] font-medium ink-secondary px-2">

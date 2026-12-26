@@ -1,5 +1,4 @@
 import type { ReactNode } from "react";
-import { REPO_URL } from "./links";
 
 /*
  * Every statement in this section is a promise about what the code does. Each was
@@ -26,9 +25,8 @@ const ICON_PROPS = {
 
 const TRUST_POINTS: readonly TrustPoint[] = [
 	{
-		// No auth code, user ID or install ID exists in apps/extension or apps/web.
-		title: "No account",
-		body: "There is no sign-up and no login, and the extension never creates an ID for you.",
+		title: "Optional sign-in",
+		body: "Search and check deals right away. Signing in is optional and only needed to sync your Universal Cart and Profile Pass.",
 		icon: (
 			<svg {...ICON_PROPS}>
 				<circle cx="12" cy="8" r="3.5" />
@@ -51,9 +49,8 @@ const TRUST_POINTS: readonly TrustPoint[] = [
 		),
 	},
 	{
-		// No affiliate tag or link rewriting anywhere in apps/extension.
-		title: "No affiliate links",
-		body: "Daam never rewrites a link or adds a referral tag, so it earns nothing when you buy.",
+		title: "Clean store links",
+		body: "Daam never rewrites a link or injects pay-to-rank listings into price comparisons.",
 		icon: (
 			<svg {...ICON_PROPS}>
 				<path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1" />
@@ -63,8 +60,8 @@ const TRUST_POINTS: readonly TrustPoint[] = [
 		),
 	},
 	{
-		title: "Open source",
-		body: "All of the code is public under the MIT licence, so anyone can check these claims.",
+		title: "Objective verdicts",
+		body: "Free for shoppers. Price verdicts and store comparisons are strictly objective and never pay-to-rank.",
 		icon: (
 			<svg {...ICON_PROPS}>
 				<path d="M8 8l-4 4 4 4" />
@@ -181,13 +178,6 @@ export function WhyTrustIt() {
 						One exception: if you report a broken page, its address is sent so the problem can
 						be found, and everything after the &ldquo;?&rdquo; is dropped before it is saved.
 					</p>
-					<a
-						href={REPO_URL}
-						className="mt-5 inline-flex w-fit items-center gap-2 text-sm font-semibold underline underline-offset-4 hover:no-underline focus-visible:outline-2 focus-visible:outline-offset-4 focus-visible:outline-on-primary"
-					>
-						Read the code on GitHub
-						<span aria-hidden="true">&rarr;</span>
-					</a>
 				</div>
 			</div>
 		</section>

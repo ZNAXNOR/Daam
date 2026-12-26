@@ -1,4 +1,4 @@
-import { ISSUES_URL, LICENSE_URL, REPO_URL } from "@/src/landing/links";
+import { REPO_URL } from "@/src/landing/links";
 
 export interface NavLink {
 	label: string;
@@ -9,6 +9,8 @@ export interface NavLink {
 export const SITE_PRIMARY_LINKS: readonly NavLink[] = [
 	{ label: "How it works", href: "/#how-it-works" },
 	{ label: "FAQ", href: "/#faq" },
+	{ label: "Data", href: "/data" },
+	{ label: "About", href: "/about" },
 ];
 
 export const SITE_SIGNED_IN_PRIMARY_LINKS: readonly NavLink[] = [
@@ -29,25 +31,13 @@ export const SITE_SECONDARY_LINKS: readonly NavLink[] = [
 ];
 
 export const SITE_FOOTER_LINKS: readonly NavLink[] = [
-	{ label: "How it works", href: "/#how-it-works" },
-	{ label: "Why trust it", href: "/#why-trust-it" },
-	{ label: "FAQ", href: "/#faq" },
 	{ label: "Privacy", href: "/privacy" },
 	{ label: "Terms", href: "/terms" },
-	{ label: "GitHub", href: REPO_URL, external: true },
-	{ label: "Report an issue", href: ISSUES_URL, external: true },
-	{ label: "MIT licence", href: LICENSE_URL, external: true },
+	{ label: "support.daam@gmail.com", href: "mailto:support.daam@gmail.com" },
 ];
 
 export const SITE_SIGNED_IN_FOOTER_LINKS: readonly NavLink[] = [
-	{ label: "Search", href: "/" },
-	{ label: "Data", href: "/data" },
-	{ label: "Cart", href: "/cart" },
-	{ label: "About", href: "/about" },
-	{ label: "Profile", href: "/profile" },
 	{ label: "Privacy", href: "/privacy" },
 	{ label: "Terms", href: "/terms" },
-	{ label: "GitHub", href: REPO_URL, external: true },
-	{ label: "Report an issue", href: ISSUES_URL, external: true },
-	{ label: "MIT licence", href: LICENSE_URL, external: true },
+	{ label: "support.daam@gmail.com", href: "mailto:support.daam@gmail.com" },
 ];

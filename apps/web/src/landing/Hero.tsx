@@ -37,7 +37,7 @@ export function Hero() {
 						>
 							Get it on GitHub
 						</a>
-						<span className="text-sm text-ink-secondary">Free, open source, no account.</span>
+						<span className="text-sm text-ink-secondary">Free for shoppers. Built for Indian stores.</span>
 					</div>
 				</div>
 

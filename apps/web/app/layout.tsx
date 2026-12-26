@@ -26,9 +26,9 @@ const playfairDisplay = Playfair_Display({
 });
 
 export const metadata: Metadata = {
-	title: "Daam — Price intelligence and fake-discount detector",
+	title: "Daam — Your Shopping Engine",
 	description:
-		"Daam is a free, open-source browser extension that shows whether an online discount is real, using crowdsourced price history.",
+		"Search once, compare across Indian stores, and verify real discounts with crowdsourced price history.",
 };
 
 export const viewport: Viewport = {
@@ -64,7 +64,7 @@ export default function RootLayout({ children }: { children: ReactNode }) {
 			</head>
 			<body className="flex min-h-screen flex-col bg-canvas font-sans text-ink antialiased">
 				<SiteHeader />
-				<div className="flex flex-1 flex-col">{children}</div>
+				<div data-app-content="" className="flex min-h-[calc(100svh-5.5rem)] flex-1 flex-col">{children}</div>
 				<SiteFooter />
 			</body>
 		</html>

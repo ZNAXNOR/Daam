@@ -10,7 +10,7 @@ import {
 	type StorePlatform,
 	type TimeframeKey,
 } from "@daam/contracts";
-import { ExternalLink, Heart } from "lucide-react";
+import { ExternalLink, ShoppingBag } from "lucide-react";
 import { fetchProductVerdicts } from "@/lib/api";
 import { authClient } from "@/src/lib/auth/client";
 import {
@@ -371,15 +371,24 @@ export function ProductDetailView({ detail }: { detail: ProductDetailResponse })
 							<div className="flex flex-wrap items-center gap-2.5">
 								<Button
 									type="button"
-									variant={savedInCart ? "outline" : "outline"}
+									variant="outline"
 									onClick={() => void handleToggleCart()}
 									disabled={savingCart}
+									aria-pressed={savedInCart}
+									aria-label={savedInCart ? "In Cart" : "Add to Cart"}
+									title={savedInCart ? "In Cart" : "Add to Cart"}
+									className={
+										savedInCart
+											? "bg-surface-subtle border-hairline-strong text-ink font-semibold"
+											: ""
+									}
 								>
-									<Heart
-										className={`size-4 ${savedInCart ? "fill-[#f43f5e] text-[#f43f5e]" : ""}`}
+									<ShoppingBag
+										className="size-4"
+										strokeWidth={savedInCart ? 2.25 : 2}
 										aria-hidden="true"
 									/>
-									<span>{savedInCart ? "Saved in Cart" : "Save to Cart"}</span>
+									<span>{savedInCart ? "In Cart" : "Add to Cart"}</span>
 								</Button>
 								{savedInCart && (
 									<Button asChild variant="ghost" size="sm">

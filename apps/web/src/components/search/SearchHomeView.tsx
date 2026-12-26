@@ -38,12 +38,14 @@ export function SearchHomeView() {
 	const [activeCategory, setActiveCategory] = useState<ShoppingCategory>("All Shopping");
 	const [isCategoryOpen, setIsCategoryOpen] = useState(false);
 	const [isSuggestionsOpen, setIsSuggestionsOpen] = useState(false);
+	const [isFocused, setIsFocused] = useState(false);
 	const [rows, setRows] = useState<ProductRow[]>([]);
 	const [totalCount, setTotalCount] = useState(0);
 	const [isLoading, setIsLoading] = useState(false);
 	const [error, setError] = useState<string | null>(null);
 
 	const trimmedQuery = query.trim();
+	const isElevated = isFocused || isCategoryOpen || isSuggestionsOpen || trimmedQuery.length > 0;
 
 	const runSearch = useCallback(async (q: string, category: ShoppingCategory) => {
 		const requestId = ++requestIdRef.current;
@@ -106,26 +108,43 @@ export function SearchHomeView() {
 		};
 	}, []);
 
-	// Close both dropdowns on outside pointerdown or Escape.
+	// Close dropdowns and return to rest on outside pointerdown, Tab-out focus loss, or Escape.
 	useEffect(() => {
 		const onPointerDown = (event: PointerEvent) => {
 			const target = event.target as Node | null;
 			if (containerRef.current && target && containerRef.current.contains(target)) {
 				return;
 			}
+			setIsFocused(false);
+			setIsCategoryOpen(false);
+			setIsSuggestionsOpen(false);
+		};
+		const onFocusIn = (event: FocusEvent) => {
+			const target = event.target as Node | null;
+			if (containerRef.current && target && containerRef.current.contains(target)) {
+				return;
+			}
+			setIsFocused(false);
 			setIsCategoryOpen(false);
 			setIsSuggestionsOpen(false);
 		};
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.key === "Escape") {
+				setIsFocused(false);
 				setIsCategoryOpen(false);
 				setIsSuggestionsOpen(false);
+				const inputEl = document.getElementById("hero-search-input");
+				if (document.activeElement === inputEl && inputEl instanceof HTMLInputElement) {
+					inputEl.blur();
+				}
 			}
 		};
 		document.addEventListener("pointerdown", onPointerDown);
+		document.addEventListener("focusin", onFocusIn);
 		window.addEventListener("keydown", onKeyDown);
 		return () => {
 			document.removeEventListener("pointerdown", onPointerDown);
+			document.removeEventListener("focusin", onFocusIn);
 			window.removeEventListener("keydown", onKeyDown);
 		};
 	}, []);
@@ -138,28 +157,41 @@ export function SearchHomeView() {
 	return (
 		<main
 			id="view-home"
-			className="view-section relative flex-1 flex flex-col items-center justify-center px-5 sm:px-6 pb-20 pt-10"
+			className="view-section relative flex-1 min-h-0 h-full overflow-hidden flex flex-col items-center justify-center px-5 sm:px-6 pb-8 pt-2"
 		>
 			<HomeWaveBackdrop />
 
-			<div className="relative z-10 w-full max-w-[740px] text-center flex flex-col items-center">
-				<h1 className="font-display text-[42px] sm:text-[56px] font-semibold tracking-[-0.025em] ink-primary leading-[1.06] mb-4">
-					What are you <span className="ink-muted">looking for?</span>
-				</h1>
+			<div
+				className={`relative z-10 w-full max-w-[780px] text-center flex flex-col items-center transition-transform duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+					isElevated ? "-translate-y-10 sm:-translate-y-14" : "translate-y-0"
+				}`}
+			>
+				<div
+					className={`origin-bottom transition-all duration-300 ease-[cubic-bezier(0.22,1,0.36,1)] ${
+						isElevated ? "scale-[0.92] opacity-75 -mb-2" : "scale-100 opacity-100 mb-0"
+					}`}
+				>
+					<h1 className="font-display text-[42px] sm:text-[56px] font-semibold tracking-[-0.025em] ink-primary leading-[1.06] mb-3.5">
+						What are you <span className="ink-muted">looking for?</span>
+					</h1>
 
-				<p className="text-[16px] sm:text-[17px] ink-secondary font-normal mb-9">
-					Search once. Compare across stores. Buy smarter.
-				</p>
+					<p className="text-[16px] sm:text-[17px] ink-secondary font-normal mb-8">
+						Search once. Compare across stores. Buy smarter.
+					</p>
+				</div>
 
 				<SearchBar
 					variant="hero"
 					containerRef={containerRef}
+					isExpanded={isElevated}
+					onPointerDownContainer={() => setIsFocused(true)}
 					query={query}
 					onQueryChange={(val) => {
 						setQuery(val);
 						setIsCategoryOpen(false);
 					}}
 					onSubmit={(submittedQuery) => {
+						setIsFocused(false);
 						setIsCategoryOpen(false);
 						setIsSuggestionsOpen(false);
 						router.push(buildResultsHref(submittedQuery, activeCategory));
@@ -168,6 +200,7 @@ export function SearchHomeView() {
 					activeCategory={activeCategory}
 					isCategoryOpen={isCategoryOpen}
 					onToggleCategory={() => {
+						setIsFocused(true);
 						setIsCategoryOpen((prev) => !prev);
 						setIsSuggestionsOpen(false);
 					}}
@@ -183,15 +216,18 @@ export function SearchHomeView() {
 					totalCount={totalCount}
 					minQueryLength={MIN_QUERY_LENGTH}
 					onSelectSuggestion={(product) => {
+						setIsFocused(false);
 						setIsCategoryOpen(false);
 						setIsSuggestionsOpen(false);
 						router.push(`/product/${encodeURIComponent(product.id)}`);
 					}}
 					onCloseDropdowns={() => {
+						setIsFocused(false);
 						setIsCategoryOpen(false);
 						setIsSuggestionsOpen(false);
 					}}
 					onFocusInput={() => {
+						setIsFocused(true);
 						setIsCategoryOpen(false);
 						if (trimmedQuery.length >= MIN_QUERY_LENGTH) {
 							setIsSuggestionsOpen(true);
