@@ -18,7 +18,6 @@ export default defineContentScript({
 		"*://*.pharmeasy.in/*",
 		"*://*.truemeds.in/*",
 		"*://*.netmeds.com/*",
-		"*://*.orangehealth.in/*",
 	],
 	world: "MAIN",
 	runAt: "document_start",

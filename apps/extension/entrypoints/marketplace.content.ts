@@ -14,10 +14,6 @@ import {
 import { InstamartAdapter } from "../src/adapters/instamart";
 import { isNetmedsHost, NetmedsAdapter } from "../src/adapters/netmeds";
 import {
-	isOrangeHealthHost,
-	OrangeHealthAdapter,
-} from "../src/adapters/orangeHealth";
-import {
 	isPharmEasyHost,
 	isPharmEasyLabUrl,
 	PharmEasyAdapter,
@@ -66,7 +62,6 @@ export default defineContentScript({
 		"*://*.pharmeasy.in/*",
 		"*://*.truemeds.in/*",
 		"*://*.netmeds.com/*",
-		"*://*.orangehealth.in/*",
 	],
 	runAt: "document_idle",
 	async main() {
@@ -85,7 +80,6 @@ export default defineContentScript({
 		const truemedsAdapter = new TruemedsAdapter();
 		const truemedsLabsAdapter = new TruemedsLabsAdapter();
 		const netmedsAdapter = new NetmedsAdapter();
-		const orangeHealthAdapter = new OrangeHealthAdapter();
 
 		const resolveAdapterForUrl = (url: URL): PlatformAdapter | null => {
 			const host = url.hostname.toLowerCase();
@@ -126,9 +120,6 @@ export default defineContentScript({
 			}
 			if (isNetmedsHost(host)) {
 				return netmedsAdapter;
-			}
-			if (isOrangeHealthHost(host)) {
-				return orangeHealthAdapter;
 			}
 			return null;
 		};

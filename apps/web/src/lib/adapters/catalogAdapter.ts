@@ -26,8 +26,6 @@ const PLATFORM_DISPLAY_MAP: Record<string, string> = {
 	truemeds: "Truemeds",
 	truemeds_labs: "Truemeds Labs",
 	netmeds: "Netmeds",
-	orange_health: "Orange Health",
-	orangelabs: "Orange Health",
 	apollo_pharmacy: "Apollo Pharmacy",
 	apollo_247: "Apollo 24|7",
 	croma: "Croma",

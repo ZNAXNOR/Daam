@@ -1,4 +1,4 @@
-import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, or, sql } from "drizzle-orm";
+import { and, asc, desc, eq, gt, gte, ilike, inArray, isNull, lte, or, sql } from "drizzle-orm";
 import type {
 	FulfillmentType,
 	MarketplaceVertical,
@@ -11,10 +11,11 @@ import type {
 	ProductRow,
 	ProductSignals,
 	ProductVerdict,
+	SourceConfidence,
 	TimeframeKey,
 } from "@daam/contracts";
 import { db } from "./index";
-import { platforms, priceHistory, products, sellers } from "./schema";
+import { pendingPriceObservations, platforms, priceHistory, products, sellers } from "./schema";
 
 const productIngestionLocks = new Map<string, Promise<void>>();
 
@@ -156,6 +157,7 @@ export async function findLatestPriceHistory(
 			rating: priceHistory.rating,
 			reviewCount: priceHistory.reviewCount,
 			locationKey: priceHistory.locationKey,
+			sourceConfidence: priceHistory.sourceConfidence,
 			recordedAt: priceHistory.recordedAt,
 		})
 		.from(priceHistory)
@@ -192,6 +194,7 @@ export async function findLatestPriceHistories(productIds: number[]) {
 			rating: priceHistory.rating,
 			reviewCount: priceHistory.reviewCount,
 			locationKey: priceHistory.locationKey,
+			sourceConfidence: priceHistory.sourceConfidence,
 			recordedAt: priceHistory.recordedAt,
 		})
 		.from(priceHistory)
@@ -213,23 +216,67 @@ type PriceHistorySnapshotInput = {
 	sellerId?: number;
 	sellerName?: string | null;
 	fulfillmentType?: FulfillmentType | null;
+	sourceConfidence?: SourceConfidence | null;
 };
 
-type PriceHistorySnapshotDecision = "insert" | "skip" | "anomaly";
+export type PriceHistorySnapshotDecision = "insert" | "skip" | "quarantine";
 type LatestPriceHistory = NonNullable<Awaited<ReturnType<typeof findLatestPriceHistory>>>;
 
-const MAX_ACCEPTED_PRICE_DROP_BY_VERTICAL: Record<MarketplaceVertical, number> = {
-	ecommerce: 0.15,
+export interface SnapshotDecisionOptions {
+	now?: Date;
+	median30d?: number | null;
+	snapshotCount30d?: number;
+}
+
+export type SanitizedPriceResult =
+	| { valid: true; dealPrice: number; mrp: number | null }
+	| { valid: false; reason: "INVALID_DEAL_PRICE" | "EXTREME_PARSER_GLITCH" };
+
+/**
+ * Stage A sanity check: rejects non-positive prices or >95% off MRP parser glitches,
+ * and sanitizes inverted MRPs (mrp < dealPrice -> null) instead of rejecting.
+ */
+export function sanitizeAndValidatePriceInput(
+	dealPrice: number,
+	mrp?: number | null,
+): SanitizedPriceResult {
+	if (!Number.isFinite(dealPrice) || dealPrice <= 0) {
+		return { valid: false, reason: "INVALID_DEAL_PRICE" };
+	}
+	if (mrp !== undefined && mrp !== null && mrp > 0 && dealPrice < mrp * 0.05) {
+		return { valid: false, reason: "EXTREME_PARSER_GLITCH" };
+	}
+	const sanitizedMrp =
+		mrp !== undefined && mrp !== null && mrp < dealPrice ? null : (mrp ?? null);
+	return { valid: true, dealPrice, mrp: sanitizedMrp };
+}
+
+const SHORT_WINDOW_DROP_LIMIT_BY_VERTICAL: Record<MarketplaceVertical, number> = {
+	ecommerce: 0.55,
+	lab_test: 0.55,
 	quick_commerce: 0.4,
-	pharma: 0.35,
-	lab_test: 0.65,
+	pharma: 0.4,
 };
+
+const STALE_WINDOW_DROP_LIMIT_BY_VERTICAL: Record<MarketplaceVertical, number> = {
+	ecommerce: 0.75,
+	lab_test: 0.75,
+	quick_commerce: 0.6,
+	pharma: 0.6,
+};
+
+const STALE_BASELINE_HOURS = 72;
+const QUORUM_TOLERANCE_RATIO = 0.05;
+const QUARANTINE_TTL_MS = 48 * 60 * 60 * 1000;
+const SAME_REPORTER_MIN_INTERVAL_MS = 10 * 60 * 1000;
 
 export function getPriceHistorySnapshotDecision(
 	latest: LatestPriceHistory | null | undefined,
 	incoming: PriceHistorySnapshotInput,
 	vertical: MarketplaceVertical = "ecommerce",
+	options: SnapshotDecisionOptions = {},
 ): PriceHistorySnapshotDecision {
+	// Stage B1: First observation is always accepted immediately.
 	if (!latest) {
 		return "insert";
 	}
@@ -249,8 +296,152 @@ export function getPriceHistorySnapshotDecision(
 		return "skip";
 	}
 
-	const priceDrop = (latest.dealPrice - incoming.dealPrice) / latest.dealPrice;
-	return priceDrop > MAX_ACCEPTED_PRICE_DROP_BY_VERTICAL[vertical] ? "anomaly" : "insert";
+	// Stage B2: MRP-Correction override — previous record likely captured MRP by mistake.
+	if (
+		incoming.mrp !== undefined &&
+		incoming.mrp !== null &&
+		incoming.mrp > 0 &&
+		latest.dealPrice > 0 &&
+		Math.abs(incoming.mrp - latest.dealPrice) / latest.dealPrice <= 0.02 &&
+		incoming.dealPrice < incoming.mrp
+	) {
+		return "insert";
+	}
+
+	// Stage B3: Confidence upgrade override — PDP extraction supersedes listing-card fallback.
+	if (
+		latest.sourceConfidence === "listing_card" &&
+		(incoming.sourceConfidence === "pdp_json" || incoming.sourceConfidence === "pdp_dom")
+	) {
+		return "insert";
+	}
+
+	// Stage C: Time-aware & rolling 30d median baseline comparison.
+	const now = options.now ?? new Date();
+	const baselineAnchor =
+		options.snapshotCount30d !== undefined &&
+		options.snapshotCount30d >= 5 &&
+		options.median30d !== undefined &&
+		options.median30d !== null &&
+		options.median30d > 0
+			? Math.min(latest.dealPrice, options.median30d)
+			: latest.dealPrice;
+
+	if (baselineAnchor <= 0 || incoming.dealPrice >= baselineAnchor) {
+		return "insert";
+	}
+
+	const elapsedHours = Math.max(
+		0,
+		(now.getTime() - latest.recordedAt.getTime()) / (1000 * 60 * 60),
+	);
+	const maxDrop =
+		elapsedHours > STALE_BASELINE_HOURS
+			? STALE_WINDOW_DROP_LIMIT_BY_VERTICAL[vertical]
+			: SHORT_WINDOW_DROP_LIMIT_BY_VERTICAL[vertical];
+	const priceDrop = (baselineAnchor - incoming.dealPrice) / baselineAnchor;
+
+	return priceDrop > maxDrop ? "quarantine" : "insert";
+}
+
+export async function find30DayPriceBaseline(
+	productId: number,
+	locationKey: string | null | undefined,
+	now: Date = new Date(),
+): Promise<{ median30d: number | null; snapshotCount30d: number }> {
+	const since = new Date(now.getTime() - 30 * 24 * 60 * 60 * 1000);
+	const rows = await db
+		.select({ dealPrice: priceHistory.dealPrice })
+		.from(priceHistory)
+		.where(
+			and(
+				eq(priceHistory.productId, productId),
+				locationScopeCondition(locationKey),
+				gte(priceHistory.recordedAt, since),
+			),
+		);
+	if (rows.length < 5) {
+		return { median30d: null, snapshotCount30d: rows.length };
+	}
+	return {
+		median30d: median(rows.map((row) => row.dealPrice)),
+		snapshotCount30d: rows.length,
+	};
+}
+
+export async function evaluateOrRecordQuarantine(params: {
+	productId: number;
+	locationKey: string | null;
+	dealPrice: number;
+	mrp: number | null;
+	sourceConfidence: SourceConfidence;
+	reporterHash: string;
+	now?: Date;
+}): Promise<{ outcome: "promoted" | "quarantined" }> {
+	const now = params.now ?? new Date();
+	const normalizedLocationKey = params.locationKey ?? "";
+
+	const existing = await db
+		.select({
+			id: pendingPriceObservations.id,
+			dealPrice: pendingPriceObservations.dealPrice,
+			reporterHash: pendingPriceObservations.reporterHash,
+			observedAt: pendingPriceObservations.observedAt,
+		})
+		.from(pendingPriceObservations)
+		.where(
+			and(
+				eq(pendingPriceObservations.productId, params.productId),
+				eq(pendingPriceObservations.locationKey, normalizedLocationKey),
+				gt(pendingPriceObservations.expiresAt, now),
+			),
+		);
+
+	const hasQuorum = existing.some((obs) => {
+		const maxPrice = Math.max(obs.dealPrice, params.dealPrice);
+		if (maxPrice <= 0) return false;
+		const diffRatio = Math.abs(obs.dealPrice - params.dealPrice) / maxPrice;
+		if (diffRatio > QUORUM_TOLERANCE_RATIO) return false;
+
+		if (obs.reporterHash !== params.reporterHash) {
+			return true;
+		}
+		return now.getTime() - obs.observedAt.getTime() >= SAME_REPORTER_MIN_INTERVAL_MS;
+	});
+
+	if (hasQuorum) {
+		await db
+			.delete(pendingPriceObservations)
+			.where(
+				and(
+					eq(pendingPriceObservations.productId, params.productId),
+					eq(pendingPriceObservations.locationKey, normalizedLocationKey),
+				),
+			);
+		return { outcome: "promoted" };
+	}
+
+	await db
+		.delete(pendingPriceObservations)
+		.where(
+			and(
+				eq(pendingPriceObservations.productId, params.productId),
+				lte(pendingPriceObservations.expiresAt, now),
+			),
+		);
+
+	await db.insert(pendingPriceObservations).values({
+		productId: params.productId,
+		locationKey: normalizedLocationKey,
+		dealPrice: params.dealPrice,
+		mrp: params.mrp,
+		sourceConfidence: params.sourceConfidence,
+		reporterHash: params.reporterHash,
+		observedAt: now,
+		expiresAt: new Date(now.getTime() + QUARANTINE_TTL_MS),
+	});
+
+	return { outcome: "quarantined" };
 }
 
 export async function updateLatestPriceHistory(
@@ -591,10 +782,12 @@ export async function insertPriceHistory(values: {
 	rating: number | null;
 	reviewCount: number | null;
 	locationKey?: string | null;
+	sourceConfidence?: SourceConfidence | null;
 }): Promise<void> {
 	await db.insert(priceHistory).values({
 		...values,
 		locationKey: values.locationKey ?? null,
+		sourceConfidence: values.sourceConfidence ?? null,
 	});
 }
 
@@ -623,7 +816,6 @@ const PLATFORM_DISPLAY_NAMES: Record<string, string> = {
 	pharmeasy: "PharmEasy",
 	truemeds: "Truemeds",
 	netmeds: "Netmeds",
-	orange_health: "OrangeLabs",
 	walmart: "Walmart",
 	target: "Target",
 };

@@ -6,22 +6,8 @@ import { useSearchParams } from "next/navigation";
 import { Check, ExternalLink, Pin } from "lucide-react";
 import { detectDaamExtension } from "@/lib/extension";
 import { authClient } from "@/src/lib/auth/client";
+import { SUPPORTED_STORES } from "@/src/components/stores/SupportedStores";
 import { Badge } from "@/src/components/ui/badge";
-
-const SAMPLE_STORES = [
-	{
-		label: "Amazon.in Bestsellers",
-		href: "https://www.amazon.in/gp/bestsellers",
-	},
-	{
-		label: "Flipkart",
-		href: "https://www.flipkart.com",
-	},
-	{
-		label: "Blinkit",
-		href: "https://blinkit.com",
-	},
-] as const;
 
 export function ExtWelcomeView() {
 	const searchParams = useSearchParams();
@@ -105,20 +91,26 @@ export function ExtWelcomeView() {
 				</Link>
 
 				<div className="mt-6 pt-5 border-t hairline-border">
-					<p className="text-xs font-semibold uppercase tracking-wider ink-muted mb-3">
-						Try it on a live store
-					</p>
-					<div className="flex flex-wrap gap-2">
-						{SAMPLE_STORES.map((store) => (
+					<div className="mb-3 flex items-center justify-between gap-2">
+						<p className="text-xs font-semibold uppercase tracking-wider ink-muted">
+							Supported stores ({SUPPORTED_STORES.length})
+						</p>
+						<span className="text-[11px] ink-muted">Try any live store</span>
+					</div>
+					<div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+						{SUPPORTED_STORES.map(({ id, name, href, Logo }) => (
 							<a
-								key={store.href}
-								href={store.href}
+								key={id}
+								href={href}
 								target="_blank"
 								rel="noopener noreferrer"
-								className="btn-light-pill h-[36px] px-3.5 text-[12.5px] no-underline"
+								className="btn-light-pill w-full !justify-between h-[40px] px-4 text-[13px] no-underline"
 							>
-								<span>{store.label}</span>
-								<ExternalLink className="size-3.5 opacity-70" aria-hidden="true" />
+								<span className="flex min-w-0 items-center gap-2.5">
+									<Logo className="size-4 shrink-0" />
+									<span className="truncate">{name}</span>
+								</span>
+								<ExternalLink className="size-3.5 shrink-0 opacity-70" aria-hidden="true" />
 							</a>
 						))}
 					</div>

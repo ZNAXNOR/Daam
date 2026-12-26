@@ -134,21 +134,66 @@ export function mountChipHost(
 		return display === "inline" || display === "inline-block";
 	};
 
+	const isClickableWrapper = (el: Element | null): boolean => {
+		if (!el) {
+			return false;
+		}
+		const tag = el.tagName;
+		if (tag === "A" || tag === "BUTTON" || el.getAttribute("role") === "button") {
+			return true;
+		}
+		const tabIdx = el.getAttribute("tabindex");
+		if (tabIdx !== null && tabIdx !== "-1") {
+			return true;
+		}
+		if (typeof window !== "undefined") {
+			return window.getComputedStyle(el).cursor === "pointer";
+		}
+		return false;
+	};
+
 	const isPriceAnchor = anchor.matches('[data-daam-pdp-price="1"]');
-	if (isPriceAnchor || isHorizontalFlexRow(anchor.parentElement)) {
+	const flipkartItemBlock =
+		isPriceAnchor && platform?.startsWith("flipkart")
+			? anchor.closest("[data-item-key]")
+			: null;
+	if (
+		flipkartItemBlock &&
+		flipkartItemBlock !== document.body &&
+		flipkartItemBlock.tagName !== "MAIN" &&
+		flipkartItemBlock.parentElement
+	) {
+		host.style.position = "relative";
+		host.style.zIndex = "2147483647";
+		flipkartItemBlock.insertAdjacentElement("afterend", host);
+		return;
+	}
+
+	if (
+		isPriceAnchor ||
+		isHorizontalFlexRow(anchor.parentElement) ||
+		isClickableWrapper(anchor.parentElement)
+	) {
 		let rowChild: Element = anchor;
-		for (let depth = 0; depth < 6; depth += 1) {
+		for (let depth = 0; depth < 8; depth += 1) {
 			const parent = rowChild.parentElement;
 			if (!parent || parent === document.body || parent.tagName === "MAIN") {
 				break;
 			}
-			if (isHorizontalFlexRow(parent) || isInlineDisplay(rowChild)) {
+			if (
+				isHorizontalFlexRow(parent) ||
+				isInlineDisplay(rowChild) ||
+				isClickableWrapper(parent) ||
+				isClickableWrapper(rowChild)
+			) {
 				rowChild = parent;
 				continue;
 			}
 			break;
 		}
 		if (rowChild.parentElement) {
+			host.style.position = "relative";
+			host.style.zIndex = "2147483647";
 			rowChild.insertAdjacentElement("afterend", host);
 			return;
 		}
@@ -284,13 +329,28 @@ function queueRequestedSnapshot(
 	}
 }
 
-function configureSelectorDebug(harvester: BatchHarvester): () => void {
+function configureSelectorDebug(
+	harvester: BatchHarvester,
+	ensureDevHooksLoaded?: () => Promise<MarketplaceDevHooks | null>,
+): () => void {
 	if (!import.meta.env.DEV) {
 		return () => undefined;
 	}
+	const applyToggle = async (enabled: boolean): Promise<void> => {
+		if (enabled && ensureDevHooksLoaded) {
+			const hooks = await ensureDevHooksLoaded();
+			if (hooks) {
+				harvester.setDevDebugOverlayCallbacks({
+					onDevDebugOverlayUpdate: hooks.onDebugOverlayUpdate,
+					onDevDebugOverlayClear: hooks.onDebugOverlayClear,
+				});
+			}
+		}
+		harvester.setSelectorDebugEnabled(enabled);
+	};
 	void browser.storage.local
 		.get(SELECTOR_DEBUG_KEY)
-		.then((stored) => harvester.setSelectorDebugEnabled(stored[SELECTOR_DEBUG_KEY] === true))
+		.then((stored) => applyToggle(stored[SELECTOR_DEBUG_KEY] === true))
 		.catch(() => harvester.setSelectorDebugEnabled(false));
 	const listener = (
 		changes: Record<string, { newValue?: unknown }>,
@@ -299,7 +359,7 @@ function configureSelectorDebug(harvester: BatchHarvester): () => void {
 		if (areaName !== "local" || !changes[SELECTOR_DEBUG_KEY]) {
 			return;
 		}
-		harvester.setSelectorDebugEnabled(changes[SELECTOR_DEBUG_KEY].newValue === true);
+		void applyToggle(changes[SELECTOR_DEBUG_KEY].newValue === true);
 	};
 	browser.storage.onChanged.addListener(listener);
 	return () => browser.storage.onChanged.removeListener(listener);
@@ -398,8 +458,14 @@ function createBridgeController(
 				return;
 			}
 			if (result.pdp) {
-				onPdpFromBridge?.(result.pdp);
-				void sendRuntimeMessage({ type: "INGEST", payload: result.pdp }).catch(
+				const pdpWithConfidence: ProductPayload = {
+					...result.pdp,
+					sourceConfidence:
+						result.pdp.sourceConfidence ??
+						(result.pdp.extractionMethod === "dom_selector" ? "pdp_dom" : "pdp_json"),
+				};
+				onPdpFromBridge?.(pdpWithConfidence);
+				void sendRuntimeMessage({ type: "INGEST", payload: pdpWithConfidence }).catch(
 					() => undefined,
 				);
 			}
@@ -407,7 +473,10 @@ function createBridgeController(
 				void sendRuntimeMessage({
 					type: "INGEST_BATCH",
 					platform: adapter.platform,
-					items: result.items.slice(0, 60),
+					items: result.items.slice(0, 60).map((item) => ({
+						...item,
+						sourceConfidence: item.sourceConfidence ?? "listing_card",
+					})),
 				}).catch(() => undefined);
 			}
 		});
@@ -448,10 +517,32 @@ export async function startMarketplaceRuntime(
 		void sendRuntimeMessage({ type: "REFRESH_CONFIG_IF_STALE" }).catch(() => undefined);
 
 		let exclusions: ExclusionsConfig = bundledExclusions;
-		const devHooks =
-			import.meta.env.DEV && options.loadDevHooks
-				? await options.loadDevHooks().catch(() => null)
-				: null;
+		let devHooks: MarketplaceDevHooks | null = null;
+		let devHooksPromise: Promise<MarketplaceDevHooks | null> | null = null;
+		const ensureDevHooksLoaded = async (): Promise<MarketplaceDevHooks | null> => {
+			if (!import.meta.env.DEV || !options.loadDevHooks) {
+				return null;
+			}
+			if (!devHooksPromise) {
+				devHooksPromise = options
+					.loadDevHooks()
+					.then((loaded) => {
+						devHooks = loaded;
+						return loaded;
+					})
+					.catch(() => null);
+			}
+			return devHooksPromise;
+		};
+		if (import.meta.env.DEV && options.loadDevHooks) {
+			const debugEnabled = await browser.storage.local
+				.get(SELECTOR_DEBUG_KEY)
+				.then((stored) => stored[SELECTOR_DEBUG_KEY] === true)
+				.catch(() => false);
+			if (debugEnabled) {
+				devHooks = await ensureDevHooksLoaded();
+			}
+		}
 
 		const createSnapshotTracker = (selectorConfig: unknown) => {
 			if (import.meta.env.DEV && devHooks?.createSnapshotTracker) {
@@ -554,7 +645,7 @@ export async function startMarketplaceRuntime(
 				harvester.setChipsDisabled(chipsDisabled);
 			};
 			browser.storage.onChanged.addListener(onListingPrefsChanged);
-			const disposeSelectorDebug = configureSelectorDebug(harvester);
+			const disposeSelectorDebug = configureSelectorDebug(harvester, ensureDevHooksLoaded);
 			const bridgeController = createBridgeController(initialAdapter, options);
 
 			const isListingUrl = (urlString: string): boolean => {
@@ -767,7 +858,10 @@ export async function startMarketplaceRuntime(
 				isPrivacyBlocked(new URL(url), initialAdapter, exclusions),
 			...createDevHarvesterHooks(snapshotTracker),
 		});
-		const disposePdpSelectorDebug = configureSelectorDebug(carouselHarvester);
+		const disposePdpSelectorDebug = configureSelectorDebug(
+			carouselHarvester,
+			ensureDevHooksLoaded,
+		);
 		const bridgeController = createBridgeController(initialAdapter, options);
 
 		let chip: Chip | null = null;
@@ -1116,6 +1210,12 @@ export async function startMarketplaceRuntime(
 			}
 			if (inspection.status === "ready") {
 				carouselHarvester.seedMainProductId(inspection.payload.productId);
+				if (chipHost && !initialAdapter.platform.startsWith("amazon")) {
+					const pdpPriceAnchor = document.querySelector('[data-daam-pdp-price="1"]');
+					if (pdpPriceAnchor) {
+						mountChipHost(pdpPriceAnchor, chipHost, initialAdapter.platform);
+					}
+				}
 			}
 
 			const fingerprint =
@@ -1210,7 +1310,14 @@ export async function startMarketplaceRuntime(
 				return;
 			}
 
-			const payload: ProductPayload = inspection.payload;
+			const payload: ProductPayload = {
+				...inspection.payload,
+				sourceConfidence:
+					inspection.payload.sourceConfidence ??
+					(inspection.payload.extractionMethod === "dom_selector"
+						? "pdp_dom"
+						: "pdp_json"),
+			};
 			const ingestionPromise = sendRuntimeMessage<unknown>({
 				type: "INGEST",
 				payload,

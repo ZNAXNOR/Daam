@@ -14,7 +14,7 @@ const FAQ_ITEMS: readonly FaqItem[] = [
 		// badges come from src/harvesting/batchHarvester.ts.
 		question: "Which stores does Daam work on?",
 		answer:
-			"Daam compares prices across Indian e-commerce, quick-commerce, pharmacy, and lab platforms: Amazon.in, Flipkart, Blinkit, Zepto, Swiggy Instamart, BigBasket, Tata 1mg, PharmEasy, Truemeds, Netmeds, and Orange Health.",
+			"Daam compares prices across Indian e-commerce, quick-commerce, pharmacy, and lab platforms: Amazon.in, Flipkart, Blinkit, Zepto, Swiggy Instamart, BigBasket, Tata 1mg, PharmEasy, Truemeds, and Netmeds.",
 	},
 	{
 		// `build` and `build:firefox` in apps/extension/package.json.

@@ -566,17 +566,106 @@ export function parseFlipkartPageData(
 	return { pdp, items };
 }
 
+const NON_PRODUCT_P_PATH_PATTERN =
+	/\/(product-reviews|ratings-reviews|sellers|write-question|q)\b/i;
+
+function extractPricesFromHeroBlock(block: Element): {
+	dealPrice: number | null;
+	mrp: number | null;
+	dealPriceElement: Element | null;
+} {
+	let dealPrice: number | null = null;
+	let dealPriceElement: Element | null = null;
+	const mrpCandidates: number[] = [];
+
+	for (const element of block.querySelectorAll("div, span, s, del")) {
+		if (element.children.length > 3) {
+			continue;
+		}
+		if (element.closest('a[href*="/p/"]')) {
+			continue;
+		}
+		const text = element.textContent?.trim() ?? "";
+		if (!text || text.length > 24 || /%|off|value/i.test(text)) {
+			continue;
+		}
+		const rupeeMatch = text.match(RUPEE_LEAF_PATTERN);
+		if (rupeeMatch?.[1]) {
+			const val = parsePositiveInt(rupeeMatch[1]);
+			if (!val) {
+				continue;
+			}
+			const isStrike =
+				element.tagName === "S" ||
+				element.tagName === "DEL" ||
+				(typeof window !== "undefined" &&
+					window.getComputedStyle?.(element)?.textDecorationLine?.includes("line-through"));
+			if (!isStrike && dealPrice === null) {
+				dealPrice = val;
+				dealPriceElement = element;
+			} else {
+				mrpCandidates.push(val);
+			}
+			continue;
+		}
+
+		// Modern Flipkart PDP renders MRP as a plain comma-formatted number (e.g., "3,399") without "₹".
+		if (/^\d{1,3}(?:,\d{3})+$/.test(text) || /^\d{3,7}$/.test(text)) {
+			const val = parsePositiveInt(text);
+			if (val) {
+				mrpCandidates.push(val);
+			}
+		}
+	}
+
+	const mrp =
+		dealPrice !== null
+			? (mrpCandidates.find((candidate) => candidate > dealPrice!) ?? null)
+			: null;
+	return { dealPrice, mrp, dealPriceElement };
+}
+
 function findDomPricesNearHeading(doc: Document): {
 	dealPrice: number | null;
 	mrp: number | null;
 } {
 	const h1 = doc.querySelector("h1");
-	const scopes: ParentNode[] = [];
-	if (h1?.parentElement?.parentElement) {
-		scopes.push(h1.parentElement.parentElement);
+
+	// 1. Modern Flipkart PDP: h1 and price live in sibling [data-item-key] blocks inside the right column.
+	const h1ItemBlock = h1?.closest("[data-item-key]");
+	if (h1ItemBlock?.parentElement) {
+		let sibling: Element | null = h1ItemBlock.nextElementSibling;
+		while (sibling) {
+			if (sibling.hasAttribute("data-item-key") && !sibling.querySelector('a[href*="/p/"]')) {
+				const text = sibling.textContent ?? "";
+				if (
+					text.includes("₹") &&
+					!/\b(apply offers|bank offers|add to cart|buy now|similar products)\b/i.test(
+						text,
+					)
+				) {
+					const extracted = extractPricesFromHeroBlock(sibling);
+					if (extracted.dealPrice !== null) {
+						if (
+							extracted.dealPriceElement &&
+							!extracted.dealPriceElement.hasAttribute("data-daam-pdp-price")
+						) {
+							extracted.dealPriceElement.setAttribute("data-daam-pdp-price", "1");
+						}
+						return { dealPrice: extracted.dealPrice, mrp: extracted.mrp };
+					}
+				}
+			}
+			sibling = sibling.nextElementSibling;
+		}
 	}
-	if (h1?.parentElement) {
-		scopes.push(h1.parentElement);
+
+	// 2. Classic Flipkart PDP: walk up from h1 through enclosing containers before falling back to body.
+	const scopes: ParentNode[] = [];
+	let ancestor: Element | null = h1?.parentElement ?? null;
+	for (let depth = 0; depth < 6 && ancestor && ancestor !== doc.body; depth += 1) {
+		scopes.push(ancestor);
+		ancestor = ancestor.parentElement;
 	}
 	if (doc.body) {
 		scopes.push(doc.body);
@@ -587,7 +676,10 @@ function findDomPricesNearHeading(doc: Document): {
 		let dealPriceElement: Element | null = null;
 		const elements = scope.querySelectorAll("div, span");
 		for (const element of elements) {
-			if (element.children.length > 2) {
+			if (element.children.length > 3) {
+				continue;
+			}
+			if (element.closest('a[href*="/p/"]')) {
 				continue;
 			}
 			// Ignore carousel/banner prices that appear before <h1> in document order.
@@ -710,7 +802,9 @@ export function extractFlipkartCardId(el: Element): string | null {
 	if (dataId && /^[a-z0-9_-]{4,64}$/i.test(dataId)) {
 		return dataId;
 	}
-	const link = el.querySelector<HTMLAnchorElement>('a[href*="/p/"]');
+	const link = el.matches('a[href*="/p/"]')
+		? (el as HTMLAnchorElement)
+		: el.querySelector<HTMLAnchorElement>('a[href*="/p/"]');
 	const href = link?.getAttribute("href");
 	return href ? extractFlipkartProductIdFromHref(href) : null;
 }
@@ -718,7 +812,7 @@ export function extractFlipkartCardId(el: Element): string | null {
 export function findFlipkartCardPriceElement(card: Element): HTMLElement | null {
 	const leaves = card.querySelectorAll<HTMLElement>("div, span");
 	for (const leaf of leaves) {
-		if (leaf.children.length > 2) {
+		if (leaf.children.length > 3) {
 			continue;
 		}
 		const text = leaf.textContent?.trim() ?? "";
@@ -752,9 +846,22 @@ export function findFlipkartCardElements(
 		return matched;
 	}
 
-	for (const link of root.querySelectorAll<HTMLAnchorElement>('a[href*="/p/itm"]')) {
-		const container = link.closest("[data-id]") ?? link.parentElement;
+	for (const link of root.querySelectorAll<HTMLAnchorElement>('a[href*="/p/"]')) {
+		const href = link.getAttribute("href") ?? "";
+		if (NON_PRODUCT_P_PATH_PATTERN.test(href)) {
+			continue;
+		}
+		if (link.closest('[data-daam-pdp-price="1"]')) {
+			continue;
+		}
+		let container: Element | null = link.closest("[data-id]");
+		if (!container) {
+			container = findFlipkartCardPriceElement(link) ? link : link.parentElement;
+		}
 		if (!container || seen.has(container)) {
+			continue;
+		}
+		if (container.querySelector('[data-daam-pdp-price="1"]')) {
 			continue;
 		}
 		if (!findFlipkartCardPriceElement(container)) {
@@ -787,10 +894,35 @@ export function extractFlipkartCardFallback(
 		return null;
 	}
 
-	const link = card.querySelector<HTMLAnchorElement>('a[href*="/p/"]');
+	const link = card.matches('a[href*="/p/"]')
+		? (card as HTMLAnchorElement)
+		: card.querySelector<HTMLAnchorElement>('a[href*="/p/"]');
+	const imgAlt = card.querySelector("img")?.getAttribute("alt")?.trim();
+	const candidateAlt =
+		imgAlt && imgAlt.toLowerCase() !== "image" ? imgAlt : null;
+	let textTitle: string | null = null;
+	for (const el of card.querySelectorAll<HTMLElement>(
+		'div[font^="default-fk-font"], div[font="s"], div, span',
+	)) {
+		if (el.children.length > 0) {
+			continue;
+		}
+		const text = el.textContent?.trim() ?? "";
+		if (
+			text.length >= 4 &&
+			!/^₹[\d,]+$/.test(text) &&
+			!/^[\d,]+$/.test(text) &&
+			!/^\d+%\s*(?:off)?$/i.test(text) &&
+			!/^grwm$/i.test(text)
+		) {
+			textTitle = text;
+			break;
+		}
+	}
 	const title =
 		link?.getAttribute("title")?.trim() ||
-		card.querySelector("img")?.getAttribute("alt")?.trim() ||
+		candidateAlt ||
+		textTitle ||
 		link?.textContent?.trim() ||
 		null;
 	if (!title || title.length < 3) {

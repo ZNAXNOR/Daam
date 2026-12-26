@@ -115,6 +115,12 @@ export class Chip {
 		this.button.addEventListener("click", () => {
 			this.popover.toggle();
 		});
+		const host = this.shadowRoot.host as HTMLElement;
+		for (const eventName of ["click", "mousedown", "mouseup", "pointerdown", "pointerup"] as const) {
+			host.addEventListener(eventName, (event) => {
+				event.stopPropagation();
+			});
+		}
 		this.setState(initialState);
 	}
 

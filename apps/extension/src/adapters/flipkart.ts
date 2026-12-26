@@ -1,3 +1,4 @@
+import { BUNDLED_SITE_CONFIGS } from "@daam/site-configs";
 import {
 	normalizeRoutePattern,
 	type ExclusionsConfig,
@@ -30,6 +31,7 @@ import type {
 } from "../harvesting/platformAdapter";
 import { DEFAULT_PII_BLOCKLIST_SELECTORS } from "../utils/domPruner";
 
+const FLIPKART_SITE_CONFIG = BUNDLED_SITE_CONFIGS.flipkart;
 const MAX_ADAPTER_CACHE_ITEMS = 200;
 
 const FLIPKART_PRIVACY_PATTERNS: RegExp[] = [
@@ -87,26 +89,40 @@ abstract class BaseFlipkartAdapter implements PlatformAdapter {
 	}
 
 	getProtectedContainerSelector(): string | null {
-		return null;
+		return '[data-daam-pdp-price="1"]';
 	}
 
 	getPriceSelectors(pageType: "pdp" | "listing"): string[] {
 		if (pageType === "listing") {
-			return ['[data-daam-price="1"]', 'a[href*="/p/"]'];
+			return [
+				...(FLIPKART_SITE_CONFIG?.priceSelectors ?? [
+					'[data-daam-price="1"]',
+					'a[href*="/p/itm"]',
+				]),
+			];
 		}
-		return ["h1"];
+		return ['[data-daam-pdp-price="1"]', "h1"];
 	}
 
 	getSearchCardSelectors(): string[] {
-		return ['[data-id]'];
+		return [
+			...(FLIPKART_SITE_CONFIG?.listingCardSelectors ?? [
+				"[data-id]",
+				'a[href*="/p/itm"]',
+			]),
+		];
 	}
 
 	getCompiledCardSelector(): string {
-		return "[data-id]";
+		return this.getSearchCardSelectors().join(", ");
 	}
 
 	getCarouselSelectors(): CarouselSelectors | null {
-		return null;
+		return {
+			containers: ["div[data-item-key]", "#container"],
+			card: this.getSearchCardSelectors(),
+			price: this.getPriceSelectors("listing"),
+		};
 	}
 
 	extractProductIdFromUrl(url: URL): string | null {
@@ -125,19 +141,43 @@ abstract class BaseFlipkartAdapter implements PlatformAdapter {
 	}
 
 	extractSearchCard(el: Element): ProductIngestItem | null {
-		const pid = extractFlipkartCardId(el);
+		let targetEl = el;
+		if (
+			targetEl.matches('a[href*="/p/"]') &&
+			!findFlipkartCardPriceElement(targetEl) &&
+			targetEl.parentElement &&
+			targetEl.parentElement.querySelectorAll('a[href*="/p/"]').length === 1
+		) {
+			targetEl = targetEl.parentElement;
+		}
+		const pid = extractFlipkartCardId(targetEl);
 		if (!pid) {
 			return null;
 		}
-		const priceEl = findFlipkartCardPriceElement(el);
+		const priceEl = findFlipkartCardPriceElement(targetEl);
 		if (priceEl && !priceEl.hasAttribute("data-daam-price")) {
 			priceEl.setAttribute("data-daam-price", "1");
 		}
-		return this.cachedItems.get(pid) ?? extractFlipkartCardFallback(el);
+		return this.cachedItems.get(pid) ?? extractFlipkartCardFallback(targetEl);
 	}
 
-	extractCarouselCard(_el: Element): ProductIngestItem | null {
-		return null;
+	extractCarouselCard(el: Element): ProductIngestItem | null {
+		if (
+			el.hasAttribute("data-daam-pdp-price") ||
+			el.querySelector('[data-daam-pdp-price="1"]') ||
+			el.closest('[data-daam-pdp-price="1"]')
+		) {
+			return null;
+		}
+		const item = this.extractSearchCard(el);
+		if (!item) {
+			return null;
+		}
+		return {
+			...item,
+			source: "carousel",
+			sourceConfidence: "listing_card",
+		};
 	}
 
 	findAnchorFallbackCards(root: ParentNode, capturedIds: Set<string>): Element[] {
@@ -157,7 +197,14 @@ abstract class BaseFlipkartAdapter implements PlatformAdapter {
 	}
 
 	getPdpChipAnchorSelectors(): string[] {
-		return ["[data-daam-pdp-price='1']", "h1", "#container", "main"];
+		return [
+			...(FLIPKART_SITE_CONFIG?.pdpChipAnchors ?? [
+				'[data-daam-pdp-price="1"]',
+				"h1",
+				"#container",
+				"main",
+			]),
+		];
 	}
 
 	getPdpWatchRootSelectors(): string[] {

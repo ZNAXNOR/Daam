@@ -41,6 +41,9 @@ export const ProductAttributesSchema = z
 
 export type ProductAttributes = z.infer<typeof ProductAttributesSchema>;
 
+export const SourceConfidenceSchema = z.enum(["pdp_json", "pdp_dom", "listing_card"]);
+export type SourceConfidence = z.infer<typeof SourceConfidenceSchema>;
+
 export interface ProductPayload extends ProductSignals {
 	platform: StorePlatform;
 	productId: string;
@@ -56,6 +59,7 @@ export interface ProductPayload extends ProductSignals {
 	locationKey?: string;
 	attributes?: ProductAttributes;
 	extractionMethod: ExtractionMethod;
+	sourceConfidence?: SourceConfidence;
 	timestamp: number;
 }
 
@@ -92,6 +96,7 @@ export const ProductPayloadSchema = z
 		locationKey: LocationKeySchema.optional(),
 		attributes: ProductAttributesSchema.optional(),
 		extractionMethod: z.enum(["ld_json", "main_state", "dom_selector"]),
+		sourceConfidence: SourceConfidenceSchema.optional(),
 		timestamp: z.number().finite().positive(),
 	})
 	.superRefine((payload, context) => {
@@ -119,11 +124,28 @@ export const ProductPayloadSchema = z
 
 export type ParsedProductPayload = z.infer<typeof ProductPayloadSchema>;
 
-export type IngestionAction = "INSERTED_PRICE_CHANGE" | "SKIPPED_DEDUPLICATED" | "REJECTED_ANOMALY";
+export type IngestionAction =
+	| "INSERTED_PRICE_CHANGE"
+	| "SKIPPED_DEDUPLICATED"
+	| "REJECTED_ANOMALY"
+	| "QUARANTINED_PRICE_CHANGE"
+	| "PROMOTED_PRICE_CHANGE";
+
+export const IngestStatusSchema = z.enum([
+	"inserted",
+	"debounced",
+	"quarantined",
+	"promoted",
+	"rejected",
+]);
+
+export type IngestStatus = z.infer<typeof IngestStatusSchema>;
 
 export interface IngestionResponse {
 	success: boolean;
 	action: IngestionAction;
+	status?: IngestStatus;
+	reason?: string;
 	productId: string;
 }
 
@@ -215,6 +237,7 @@ export const ProductIngestItemSchema = z.object({
 	inStock: z.boolean(),
 	timestamp: z.number().finite().positive(),
 	source: z.enum(["pdp", "search", "carousel"]).default("pdp"),
+	sourceConfidence: SourceConfidenceSchema.optional(),
 	isSponsored: z.boolean().optional(),
 	locationKey: LocationKeySchema.optional(),
 	attributes: ProductAttributesSchema.optional(),
@@ -289,6 +312,11 @@ export type BatchVerdictsResponse = z.infer<typeof BatchVerdictsResponseSchema>;
 export const BatchIngestResponseSchema = z.object({
 	ingestedCount: z.number().int().nonnegative(),
 	skippedCount: z.number().int().nonnegative(),
+	insertedCount: z.number().int().nonnegative().optional(),
+	debouncedCount: z.number().int().nonnegative().optional(),
+	promotedCount: z.number().int().nonnegative().optional(),
+	quarantinedCount: z.number().int().nonnegative().optional(),
+	rejectedCount: z.number().int().nonnegative().optional(),
 	verdicts: z.record(z.string(), MiniVerdictSchema),
 	requestedSnapshot: RequestedSnapshotSchema.optional(),
 });

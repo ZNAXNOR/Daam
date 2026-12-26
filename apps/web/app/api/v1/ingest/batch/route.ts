@@ -11,10 +11,14 @@ import type { BatchIngestResponse, ProductIngestItem } from "@daam/contracts";
 import { sql } from "drizzle-orm";
 import { db } from "@/src/db";
 import { isRateLimited } from "@/src/api/rateLimiter";
+import { deriveReporterHash } from "@/src/api/reporterHash";
 import {
+	evaluateOrRecordQuarantine,
+	find30DayPriceBaseline,
 	findLatestPriceHistories,
 	getMiniVerdicts,
 	getPriceHistorySnapshotDecision,
+	sanitizeAndValidatePriceInput,
 	upsertPlatform,
 	withProductIngestionLocks,
 } from "@/src/db/queries";
@@ -49,17 +53,25 @@ function cacheBatchReplay(
 function isPriceValid(
 	item: ProductIngestItem,
 ): item is ProductIngestItem & { dealPrice: number } {
-	return (
-		typeof item.dealPrice === "number" &&
-		Number.isInteger(item.dealPrice) &&
-		item.dealPrice > 0 &&
-		(item.mrp === undefined ||
-			item.mrp === null ||
-			(item.mrp > 0 && item.dealPrice <= item.mrp * 1.05)) &&
-		(item.couponDiscount === undefined ||
-			item.couponDiscount === null ||
-			item.couponDiscount <= item.dealPrice)
-	);
+	if (
+		typeof item.dealPrice !== "number" ||
+		!Number.isInteger(item.dealPrice) ||
+		item.dealPrice <= 0
+	) {
+		return false;
+	}
+	const sanitized = sanitizeAndValidatePriceInput(item.dealPrice, item.mrp);
+	if (!sanitized.valid) {
+		return false;
+	}
+	if (
+		item.couponDiscount !== undefined &&
+		item.couponDiscount !== null &&
+		item.couponDiscount > item.dealPrice
+	) {
+		return false;
+	}
+	return true;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -170,10 +182,12 @@ export async function POST(request: Request): Promise<Response> {
 
 	const items: Array<ProductIngestItem & { dealPrice: number }> = [];
 	let skippedCount = 0;
+	let rejectedCount = 0;
 	for (const rawItem of body.items) {
 		const parsedItem = ProductIngestItemSchema.safeParse(rawItem);
 		if (!parsedItem.success || !isPriceValid(parsedItem.data)) {
 			skippedCount += 1;
+			rejectedCount += 1;
 			continue;
 		}
 		items.push(parsedItem.data);
@@ -194,6 +208,11 @@ export async function POST(request: Request): Promise<Response> {
 		const response = {
 			ingestedCount: 0,
 			skippedCount,
+			insertedCount: 0,
+			debouncedCount: 0,
+			promotedCount: 0,
+			quarantinedCount: 0,
+			rejectedCount,
 			verdicts: {},
 			...(requestedSnapshot ? { requestedSnapshot } : {}),
 		} satisfies BatchIngestResponse;
@@ -202,6 +221,9 @@ export async function POST(request: Request): Promise<Response> {
 		}
 		return Response.json(response);
 	}
+
+	const now = new Date();
+	const reporterHash = deriveReporterHash(request, now);
 
 	try {
 		const platformId = await upsertPlatform(platform);
@@ -299,8 +321,12 @@ export async function POST(request: Request): Promise<Response> {
 					rating: number | null;
 					reviewCount: number | null;
 					locationKey: string | null;
+					sourceConfidence: "pdp_json" | "pdp_dom" | "listing_card";
 				}> = [];
-				let ingestedCount = 0;
+				let insertedCount = 0;
+				let debouncedCount = 0;
+				let promotedCount = 0;
+				let quarantinedCount = 0;
 
 				for (const item of uniqueItems) {
 					const dbProductId = productIds.get(item.productId);
@@ -318,14 +344,20 @@ export async function POST(request: Request): Promise<Response> {
 					if (resolvedSellerId === undefined) {
 						throw new Error(`Unable to resolve seller for "${item.productId}".`);
 					}
-					const mrp =
+					const rawMrp =
 						item.mrp === undefined
 							? (latest?.mrp ?? null)
 							: (item.mrp ?? null);
-					const listPrice =
+					const mrp =
+						rawMrp !== null && rawMrp < item.dealPrice ? null : rawMrp;
+					const rawListPrice =
 						item.mrp === undefined
 							? (latest?.listPrice ?? null)
 							: (item.mrp ?? null);
+					const listPrice =
+						rawListPrice !== null && rawListPrice < item.dealPrice
+							? null
+							: rawListPrice;
 					const couponDiscount =
 						item.couponDiscount === undefined
 							? (latest?.couponDiscount ?? null)
@@ -333,6 +365,15 @@ export async function POST(request: Request): Promise<Response> {
 					const sellerName = item.sellerName?.trim()
 						? sellerLabel(suppliedSellerKey ?? "unknown", sellerNames)
 						: (latest?.sellerName ?? null);
+					const sourceConfidence =
+						item.sourceConfidence ??
+						(item.source === "pdp" ? "pdp_dom" : "listing_card");
+
+					const baseline =
+						latest && item.dealPrice < latest.dealPrice
+							? await find30DayPriceBaseline(dbProductId, locationKey, now)
+							: { median30d: null, snapshotCount30d: 0 };
+
 					const decision = getPriceHistorySnapshotDecision(
 						latest,
 						{
@@ -344,12 +385,38 @@ export async function POST(request: Request): Promise<Response> {
 							sellerId: resolvedSellerId,
 							sellerName,
 							fulfillmentType: latest?.fulfillmentType ?? null,
+							sourceConfidence,
 						},
 						vertical,
+						{
+							now,
+							median30d: baseline.median30d,
+							snapshotCount30d: baseline.snapshotCount30d,
+						},
 					);
-					if (decision !== "insert") {
+					if (decision === "skip") {
 						skippedCount += 1;
+						debouncedCount += 1;
 						continue;
+					}
+					if (decision === "quarantine") {
+						const quarantineResult = await evaluateOrRecordQuarantine({
+							productId: dbProductId,
+							locationKey,
+							dealPrice: item.dealPrice,
+							mrp,
+							sourceConfidence,
+							reporterHash,
+							now,
+						});
+						if (quarantineResult.outcome === "quarantined") {
+							skippedCount += 1;
+							quarantinedCount += 1;
+							continue;
+						}
+						promotedCount += 1;
+					} else {
+						insertedCount += 1;
 					}
 
 					changedRows.push({
@@ -372,8 +439,8 @@ export async function POST(request: Request): Promise<Response> {
 						rating: latest?.rating ?? null,
 						reviewCount: latest?.reviewCount ?? null,
 						locationKey,
+						sourceConfidence,
 					});
-					ingestedCount += 1;
 				}
 
 				if (changedRows.length > 0) {
@@ -388,8 +455,13 @@ export async function POST(request: Request): Promise<Response> {
 					batchLocationKey,
 				);
 				return {
-					ingestedCount,
+					ingestedCount: insertedCount + promotedCount,
 					skippedCount,
+					insertedCount,
+					debouncedCount,
+					promotedCount,
+					quarantinedCount,
+					rejectedCount,
 					verdicts,
 					...(requestedSnapshot ? { requestedSnapshot } : {}),
 				} satisfies BatchIngestResponse;
@@ -399,7 +471,13 @@ export async function POST(request: Request): Promise<Response> {
 		if (batchId) {
 			cacheBatchReplay(batchId, fingerprint, response);
 		}
-		return Response.json(response);
+		const httpStatus =
+			response.quarantinedCount &&
+			response.quarantinedCount > 0 &&
+			response.ingestedCount === 0
+				? 202
+				: 200;
+		return Response.json(response, { status: httpStatus });
 	} catch {
 		logger.dbConnectionFailed();
 		return Response.json(

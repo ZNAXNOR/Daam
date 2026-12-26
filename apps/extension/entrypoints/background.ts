@@ -77,6 +77,7 @@ import {
 	setDisabledPostPlatforms,
 } from "../src/config/postPrefs";
 import { computeDHashFromUrl } from "../src/hashing/dhash";
+import { classifyIngestResponse } from "../src/utils/ingestResponse";
 import type { SnapshotRequest } from "../src/utils/devSnapshot";
 import { logger } from "../src/logger";
 
@@ -717,33 +718,38 @@ async function sendPendingIngestion(key: string, item: PendingIngestion): Promis
 	try {
 		await setSyncStatus("pushing");
 		const response = await requestPendingIngestion(item.payload);
+		const outcome = await classifyIngestResponse(response, item.payload.productId);
 
-		if (!response.ok) {
-			if (isRetryableStatus(response.status)) {
-				const willRetry = await deferIngestion(key, item);
-				await setSyncStatus(
-					"error",
-					willRetry ? "API unavailable; retrying" : "Sync retry limit reached",
-				);
-			} else {
-				await removePendingIfCurrent(key, item);
-				await setSyncStatus("error", `Sync error (${response.status})`);
-			}
+		if (outcome.kind === "retryable_error") {
+			const willRetry = await deferIngestion(key, item);
+			await setSyncStatus(
+				"error",
+				willRetry ? "API unavailable; retrying" : "Sync retry limit reached",
+			);
 			logger.dataSendFailed();
 			return {
 				success: false,
-				status: response.status,
+				status: outcome.status,
 				errorCode: "INGEST_REJECTED",
-				reason: `Ingestion failed with status ${response.status}.`,
+				reason: `Ingestion failed with status ${outcome.status}.`,
 			};
 		}
 
-		const result = (await response.json()) as {
-			success: boolean;
-			action: string;
-			productId: string;
-		};
-		if (result.success && result.action === "INSERTED_PRICE_CHANGE") {
+		if (outcome.kind === "rejected_non_retryable") {
+			await removePendingIfCurrent(key, item);
+			await setSyncStatus("idle");
+			console.debug(
+				`[Daam ingest] Dropped non-retryable payload (${outcome.status}) for ${item.payload.productId}.`,
+			);
+			return {
+				success: false,
+				status: outcome.status,
+				errorCode: "INGEST_REJECTED",
+				reason: `Ingestion failed with status ${outcome.status}.`,
+			};
+		}
+
+		if (outcome.shouldIncrementContributions) {
 			try {
 				await incrementUserContributions(1);
 			} catch {
@@ -755,7 +761,7 @@ async function sendPendingIngestion(key: string, item: PendingIngestion): Promis
 			[`daam:last-sent:${item.payload.platform}:${item.payload.productId}`]: Date.now(),
 		});
 		await setSyncStatus("pushed");
-		return result;
+		return outcome.result;
 	} catch (error) {
 		const willRetry = await deferIngestion(key, item);
 		await setSyncStatus(

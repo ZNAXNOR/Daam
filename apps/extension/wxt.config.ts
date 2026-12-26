@@ -91,7 +91,6 @@ export default defineConfig({
 			"*://*.pharmeasy.in/*",
 			"*://*.truemeds.in/*",
 			"*://*.netmeds.com/*",
-			"*://*.orangehealth.in/*",
 			...(env.command === "serve" || hasLocalOrigin
 				? ["http://127.0.0.1/*", "http://localhost/*"]
 				: []),

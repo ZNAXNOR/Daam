@@ -98,6 +98,7 @@ export const priceHistory = pgTable(
 		rating: real(),
 		reviewCount: integer("review_count"),
 		locationKey: text("location_key"),
+		sourceConfidence: text("source_confidence"),
 		recordedAt: timestamp("recorded_at", {
 			withTimezone: true,
 			mode: "date",
@@ -114,6 +115,38 @@ export const priceHistory = pgTable(
 			table.productId,
 			table.locationKey,
 			table.recordedAt.desc(),
+		),
+	],
+);
+
+export const pendingPriceObservations = pgTable(
+	"pending_price_observations",
+	{
+		id: integer().primaryKey().generatedAlwaysAsIdentity(),
+		productId: integer("product_id")
+			.notNull()
+			.references(() => products.id, { onDelete: "cascade" }),
+		locationKey: text("location_key").notNull().default(""),
+		dealPrice: integer("deal_price").notNull(),
+		mrp: integer(),
+		sourceConfidence: text("source_confidence").notNull().default("pdp_dom"),
+		reporterHash: text("reporter_hash").notNull(),
+		observedAt: timestamp("observed_at", {
+			withTimezone: true,
+			mode: "date",
+		})
+			.notNull()
+			.defaultNow(),
+		expiresAt: timestamp("expires_at", {
+			withTimezone: true,
+			mode: "date",
+		}).notNull(),
+	},
+	(table) => [
+		index("pending_price_observations_product_location_expires_idx").on(
+			table.productId,
+			table.locationKey,
+			table.expiresAt,
 		),
 	],
 );
@@ -235,6 +268,8 @@ export type Product = typeof products.$inferSelect;
 export type NewProduct = typeof products.$inferInsert;
 export type PriceHistory = typeof priceHistory.$inferSelect;
 export type NewPriceHistory = typeof priceHistory.$inferInsert;
+export type PendingPriceObservation = typeof pendingPriceObservations.$inferSelect;
+export type NewPendingPriceObservation = typeof pendingPriceObservations.$inferInsert;
 export type ReportedIssue = typeof reportedIssues.$inferSelect;
 export type NewReportedIssue = typeof reportedIssues.$inferInsert;
 export type UninstallFeedback = typeof uninstallFeedback.$inferSelect;

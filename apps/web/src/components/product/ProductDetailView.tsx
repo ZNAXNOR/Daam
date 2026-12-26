@@ -51,8 +51,6 @@ const DISPLAY_TO_PLATFORM: Record<string, StorePlatform> = {
 	truemeds: "truemeds",
 	"truemeds labs": "truemeds_labs",
 	netmeds: "netmeds",
-	orangelabs: "orange_health",
-	"orange health": "orange_health",
 	walmart: "walmart",
 	target: "target",
 };

@@ -207,6 +207,14 @@ export class BatchHarvester {
 		this.refreshSelectorDebugOverlay();
 	}
 
+	setDevDebugOverlayCallbacks(callbacks: {
+		onDevDebugOverlayUpdate?: BatchHarvesterOptions["onDevDebugOverlayUpdate"];
+		onDevDebugOverlayClear?: BatchHarvesterOptions["onDevDebugOverlayClear"];
+	}): void {
+		this.options.onDevDebugOverlayUpdate = callbacks.onDevDebugOverlayUpdate;
+		this.options.onDevDebugOverlayClear = callbacks.onDevDebugOverlayClear;
+	}
+
 	rescanSearch(reset = false): void {
 		if (this.options.pageType !== "listing") {
 			return;
@@ -1108,9 +1116,13 @@ export class BatchHarvester {
 			return item;
 		}
 
-		this.capturedAsins.add(item.productId);
-		this.addCardReference(item.productId, card.element);
-		this.pendingItems.set(item.productId, item);
+		const enrichedItem: ProductIngestItem = {
+			...item,
+			sourceConfidence: item.sourceConfidence ?? "listing_card",
+		};
+		this.capturedAsins.add(enrichedItem.productId);
+		this.addCardReference(enrichedItem.productId, card.element);
+		this.pendingItems.set(enrichedItem.productId, enrichedItem);
 		const cachedVerdict = this.cachedVerdicts.get(item.productId);
 		if (cachedVerdict) {
 			this.badgeUpdates.set(item.productId, cachedVerdict);
@@ -1286,7 +1298,11 @@ export class BatchHarvester {
 		this.badgeFrameScheduled = true;
 		const mountFrame = (): void => {
 			this.badgeFrameScheduled = false;
-			const selectors = this.options.adapter.getPriceSelectors(this.options.pageType);
+			const selectors =
+				this.options.pageType === "pdp"
+					? (this.getActiveCarouselSelectors()?.price ??
+						this.options.adapter.getPriceSelectors("listing"))
+					: this.options.adapter.getPriceSelectors(this.options.pageType);
 			if (selectors.length === 0) {
 				this.badgeUpdates.clear();
 				return;

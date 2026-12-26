@@ -99,7 +99,6 @@ const CONNECTED_STORES: ReadonlyArray<{
 	{ platform: "truemeds", label: "Truemeds", category: "Pharma" },
 	{ platform: "truemeds_labs", label: "Truemeds Labs", category: "Lab Tests" },
 	{ platform: "netmeds", label: "Netmeds", category: "Pharma" },
-	{ platform: "orange_health", label: "Orange Health", category: "Lab Tests" },
 ];
 
 const TOTAL_STORE_COUNT = CONNECTED_STORES.length;

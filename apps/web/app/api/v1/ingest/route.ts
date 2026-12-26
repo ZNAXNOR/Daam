@@ -2,17 +2,22 @@ import {
 	getVerticalForPlatform,
 	type IngestionResponse,
 	ProductPayloadSchema,
+	type SourceConfidence,
 	validateProductPayload,
 } from "@daam/contracts";
 import {
+	evaluateOrRecordQuarantine,
+	find30DayPriceBaseline,
 	findLatestPriceHistory,
 	getPriceHistorySnapshotDecision,
 	insertPriceHistory,
 	resolveSeller,
+	sanitizeAndValidatePriceInput,
 	upsertPlatform,
 	upsertProduct,
 	withProductIngestionLocks,
 } from "@/src/db/queries";
+import { deriveReporterHash } from "@/src/api/reporterHash";
 import { isRateLimited } from "@/src/api/rateLimiter";
 import { logger } from "@/src/logger";
 
@@ -20,15 +25,25 @@ function response(
 	productId: string,
 	action: IngestionResponse["action"],
 	status = 200,
+	extra: Pick<IngestionResponse, "status" | "reason"> = {},
 ): Response {
 	return Response.json(
 		{
 			success: status < 400,
 			action,
 			productId,
+			...extra,
 		} satisfies IngestionResponse,
 		{ status },
 	);
+}
+
+function resolveSourceConfidence(
+	explicit: SourceConfidence | undefined,
+	extractionMethod: "ld_json" | "main_state" | "dom_selector",
+): SourceConfidence {
+	if (explicit) return explicit;
+	return extractionMethod === "dom_selector" ? "pdp_dom" : "pdp_json";
 }
 
 export async function POST(request: Request): Promise<Response> {
@@ -67,7 +82,34 @@ export async function POST(request: Request): Promise<Response> {
 	}
 
 	const payload = parsed.data;
+	const rawMrp =
+		payload.mrp !== undefined
+			? payload.mrp
+			: payload.listPrice !== undefined
+				? payload.listPrice
+				: null;
+	const sanitized = sanitizeAndValidatePriceInput(payload.dealPrice, rawMrp);
+	if (!sanitized.valid) {
+		return Response.json(
+			{
+				success: false,
+				action: "REJECTED_ANOMALY",
+				status: "rejected",
+				reason: sanitized.reason,
+				productId: payload.productId,
+			} satisfies IngestionResponse,
+			{ status: 422 },
+		);
+	}
+
 	const vertical = getVerticalForPlatform(payload.platform);
+	const sourceConfidence = resolveSourceConfidence(
+		payload.sourceConfidence,
+		payload.extractionMethod,
+	);
+	const now = new Date();
+	const reporterHash = deriveReporterHash(request, now);
+
 	try {
 		const platformId = await upsertPlatform(payload.platform);
 		return await withProductIngestionLocks(
@@ -93,18 +135,25 @@ export async function POST(request: Request): Promise<Response> {
 					hasSellerObservation || !latest
 						? await resolveSeller(payload.sellerId, payload.sellerName)
 						: latest.sellerId;
+
 				const mrp =
-					payload.mrp !== undefined
-						? payload.mrp
-						: payload.listPrice !== undefined
-							? payload.listPrice
+					payload.mrp !== undefined || payload.listPrice !== undefined
+						? sanitized.mrp
+						: latest?.mrp !== undefined && latest.mrp !== null && latest.mrp < sanitized.dealPrice
+							? null
 							: (latest?.mrp ?? null);
 				const listPrice =
 					payload.listPrice !== undefined
-						? payload.listPrice
+						? (payload.listPrice !== null && payload.listPrice < sanitized.dealPrice
+							? null
+							: payload.listPrice)
 						: payload.mrp !== undefined
-							? payload.mrp
-							: (latest?.listPrice ?? null);
+							? sanitized.mrp
+							: latest?.listPrice !== undefined &&
+								  latest.listPrice !== null &&
+								  latest.listPrice < sanitized.dealPrice
+								? null
+								: (latest?.listPrice ?? null);
 				const couponDiscount =
 					payload.couponDiscount === undefined
 						? (latest?.couponDiscount ?? null)
@@ -117,10 +166,16 @@ export async function POST(request: Request): Promise<Response> {
 					payload.sellerName === undefined
 						? (latest?.sellerName ?? null)
 						: payload.sellerName;
+
+				const baseline =
+					latest && sanitized.dealPrice < latest.dealPrice
+						? await find30DayPriceBaseline(productId, locationKey, now)
+						: { median30d: null, snapshotCount30d: 0 };
+
 				const decision = getPriceHistorySnapshotDecision(
 					latest,
 					{
-						dealPrice: payload.dealPrice,
+						dealPrice: sanitized.dealPrice,
 						mrp,
 						listPrice,
 						couponDiscount,
@@ -128,20 +183,45 @@ export async function POST(request: Request): Promise<Response> {
 						sellerId,
 						sellerName,
 						fulfillmentType,
+						sourceConfidence,
 					},
 					vertical,
+					{
+						now,
+						median30d: baseline.median30d,
+						snapshotCount30d: baseline.snapshotCount30d,
+					},
 				);
 				if (decision === "skip") {
-					return response(payload.productId, "SKIPPED_DEDUPLICATED");
+					return response(payload.productId, "SKIPPED_DEDUPLICATED", 200, {
+						status: "debounced",
+					});
 				}
-				if (decision === "anomaly") {
-					return response(payload.productId, "REJECTED_ANOMALY", 406);
+
+				let isPromoted = false;
+				if (decision === "quarantine") {
+					const quarantineResult = await evaluateOrRecordQuarantine({
+						productId,
+						locationKey,
+						dealPrice: sanitized.dealPrice,
+						mrp,
+						sourceConfidence,
+						reporterHash,
+						now,
+					});
+					if (quarantineResult.outcome === "quarantined") {
+						return response(payload.productId, "QUARANTINED_PRICE_CHANGE", 202, {
+							status: "quarantined",
+							reason: "awaiting_quorum",
+						});
+					}
+					isPromoted = true;
 				}
 
 				await insertPriceHistory({
 					productId,
 					sellerId,
-					dealPrice: payload.dealPrice,
+					dealPrice: sanitized.dealPrice,
 					mrp,
 					inStock: payload.inStock,
 					sellerType: payload.sellerType ?? latest?.sellerType ?? "unknown",
@@ -172,9 +252,15 @@ export async function POST(request: Request): Promise<Response> {
 						? (latest?.reviewCount ?? null)
 						: payload.reviewCount,
 					locationKey,
+					sourceConfidence,
 				});
 
-				return response(payload.productId, "INSERTED_PRICE_CHANGE");
+				return response(
+					payload.productId,
+					isPromoted ? "PROMOTED_PRICE_CHANGE" : "INSERTED_PRICE_CHANGE",
+					200,
+					{ status: isPromoted ? "promoted" : "inserted" },
+				);
 			},
 		);
 	} catch {

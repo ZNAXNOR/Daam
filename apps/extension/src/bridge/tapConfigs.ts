@@ -101,13 +101,6 @@ export const STATIC_TAP_CONFIGS: readonly StaticTapConfig[] = [
 		hydrationGlobals: ["__NEXT_DATA__", "__INITIAL_STATE__"],
 		urlAllowPatterns: ["/mst/rest/v1/", "/ext/search"],
 	},
-	{
-		siteKey: "orange_health",
-		hosts: ["orangehealth.in"],
-		channelToken: "daam-orange_health-bridge-v1",
-		hydrationGlobals: ["__NEXT_DATA__"],
-		urlAllowPatterns: ["/api/v1/tests", "/api/v1/packages", "/api/v1/search"],
-	},
 ];
 
 export function findTapConfigForLocation(
