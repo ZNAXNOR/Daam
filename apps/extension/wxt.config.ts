@@ -26,28 +26,37 @@ function readEnvValue(envPath: string, key: string): string | undefined {
 	return match?.[1]?.trim().replace(/^['"]|['"]$/g, "");
 }
 
-const apiUrl = (
-	readEnvValue(path.join(envDir, ".env"), "WXT_API_URL") ??
-	readEnvValue(path.join(__dirname, ".env"), "WXT_API_URL") ??
-	"http://localhost:3002"
-).replace(/\/$/, "");
+function resolveEnvValue(key: string): string | undefined {
+	const fromProcess = process.env[key]?.trim();
+	if (fromProcess) return fromProcess;
+	return (
+		readEnvValue(path.join(envDir, ".env"), key) ??
+		readEnvValue(path.join(__dirname, ".env"), key)
+	);
+}
+
+const hasProcessApiUrl = Boolean(process.env.WXT_API_URL?.trim());
+const apiUrl = (resolveEnvValue("WXT_API_URL") ?? "http://localhost:3002").replace(/\/$/, "");
 const apiOrigin = new URL(apiUrl).origin;
-const webUrl = (
-	readEnvValue(path.join(envDir, ".env"), "WXT_WEB_URL") ??
-	readEnvValue(path.join(__dirname, ".env"), "WXT_WEB_URL") ??
-	apiUrl
-).replace(/\/$/, "");
+const webUrl = (resolveEnvValue("WXT_WEB_URL") ?? apiUrl).replace(/\/$/, "");
 const webOrigin = new URL(webUrl).origin;
-const isLocalWebOrigin =
-	webOrigin.startsWith("http://localhost") || webOrigin.startsWith("http://127.0.0.1");
+const isLocalOrigin = (origin: string) =>
+	origin.startsWith("http://localhost") || origin.startsWith("http://127.0.0.1");
 const selectorsUrl =
-	readEnvValue(path.join(envDir, ".env"), "WXT_SELECTORS_URL") ??
-	readEnvValue(path.join(__dirname, ".env"), "WXT_SELECTORS_URL") ??
+	(hasProcessApiUrl ? process.env.WXT_SELECTORS_URL?.trim() : resolveEnvValue("WXT_SELECTORS_URL")) ??
 	`${apiUrl}/api/v1/config/selectors`;
 const exclusionsUrl =
-	readEnvValue(path.join(envDir, ".env"), "WXT_EXCLUSIONS_URL") ??
-	readEnvValue(path.join(__dirname, ".env"), "WXT_EXCLUSIONS_URL") ??
+	(hasProcessApiUrl ? process.env.WXT_EXCLUSIONS_URL?.trim() : resolveEnvValue("WXT_EXCLUSIONS_URL")) ??
 	`${apiUrl}/api/v1/config/exclusions`;
+const selectorsOrigin = new URL(selectorsUrl).origin;
+const exclusionsOrigin = new URL(exclusionsUrl).origin;
+const extraConfigOrigins = Array.from(
+	new Set([selectorsOrigin, exclusionsOrigin]),
+).filter((origin) => origin !== apiOrigin && origin !== webOrigin);
+const hasLocalOrigin =
+	isLocalOrigin(apiOrigin) ||
+	isLocalOrigin(webOrigin) ||
+	extraConfigOrigins.some(isLocalOrigin);
 const DEV_SNAPSHOT_PORT = 3000;
 let devSessionToken: string | undefined;
 
@@ -68,6 +77,7 @@ export default defineConfig({
 		host_permissions: [
 			`${apiOrigin}/*`,
 			...(webOrigin !== apiOrigin ? [`${webOrigin}/*`] : []),
+			...extraConfigOrigins.map((origin) => `${origin}/*`),
 			...AMAZON_DOMAINS,
 			"*://business.amazon.in/*",
 			"*://www.flipkart.com/*",
@@ -82,12 +92,29 @@ export default defineConfig({
 			"*://*.truemeds.in/*",
 			"*://*.netmeds.com/*",
 			"*://*.orangehealth.in/*",
-			"https://raw.githubusercontent.com/*",
-			...(env.command === "serve" || isLocalWebOrigin
+			...(env.command === "serve" || hasLocalOrigin
 				? ["http://127.0.0.1/*", "http://localhost/*"]
 				: []),
 		],
 	}),
+	hooks: {
+		"build:manifestGenerated": (wxt, manifest) => {
+			if (!manifest.content_scripts) return;
+			const includeLocal = wxt.config.command === "serve" || hasLocalOrigin;
+			const webBridgeMatches = Array.from(
+				new Set([
+					`${webOrigin}/*`,
+					...(webOrigin === "https://daam.odtechlab.com" ? ["https://*.daam.odtechlab.com/*"] : []),
+					...(includeLocal ? ["http://localhost/*", "http://127.0.0.1/*"] : []),
+				]),
+			);
+			for (const script of manifest.content_scripts) {
+				if (script.js?.some((file) => file.includes("web-bridge"))) {
+					script.matches = webBridgeMatches;
+				}
+			}
+		},
+	},
 	vite: (env) => {
 		const isDevServer = env.command === "serve";
 		const devSnapshotToken = isDevServer
