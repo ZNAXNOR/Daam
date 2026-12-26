@@ -1,18 +1,42 @@
 import { neon } from "@neondatabase/serverless";
-import { drizzle } from "drizzle-orm/neon-http";
+import { drizzle, type NeonHttpDatabase } from "drizzle-orm/neon-http";
 import { logger } from "../logger";
 import * as schema from "./schema";
 
-const databaseUrl = process.env.DATABASE_URL;
+type DbInstance = NeonHttpDatabase<typeof schema>;
 
-if (!databaseUrl) {
-	logger.dbConnectionFailed();
-	throw new Error("DATABASE_URL is required to initialize the Neon database connection.");
+let cachedDb: DbInstance | null = null;
+
+function getDb(): DbInstance {
+	if (cachedDb) return cachedDb;
+
+	const databaseUrl = process.env.DATABASE_URL;
+	if (!databaseUrl) {
+		logger.dbConnectionFailed();
+		throw new Error("DATABASE_URL is required to initialize the Neon database connection.");
+	}
+
+	const sql = neon(databaseUrl);
+	cachedDb = drizzle({
+		client: sql,
+		schema,
+	});
+	return cachedDb;
 }
 
-const sql = neon(databaseUrl);
-
-export const db = drizzle({
-	client: sql,
-	schema,
+export const db: DbInstance = new Proxy({} as DbInstance, {
+	get(_target, prop) {
+		const instance = getDb();
+		const value = Reflect.get(instance, prop, instance);
+		return typeof value === "function" ? value.bind(instance) : value;
+	},
+	has(_target, prop) {
+		return prop in getDb();
+	},
+	ownKeys() {
+		return Reflect.ownKeys(getDb());
+	},
+	getOwnPropertyDescriptor(_target, prop) {
+		return Reflect.getOwnPropertyDescriptor(getDb(), prop);
+	},
 });
